@@ -515,6 +515,36 @@ input[type=file].visually-hidden{position:absolute;width:1px;height:1px;padding:
  .price{font-size:18px}
  .wa{font-size:13px}
 }
+
+/* ===== Menú lateral: legibilidad en todas las apariencias + categorías ===== */
+#drawer .drawer-panel{background:var(--mn-bg,var(--card));color:var(--mn-text,var(--text));overflow-y:auto;overscroll-behavior:contain}
+#drawer .drawer-panel h2{color:var(--mn-title,var(--text))}
+#drawer .drawer-panel button{color:var(--mn-text,var(--text));border-bottom:1px solid var(--mn-line,var(--line))}
+#drawer .drawer-panel button:hover{background:rgba(127,127,127,.12)}
+#drawer .drawer-theme{border-bottom:1px solid var(--mn-line,var(--line))}
+#drawer .drawer-theme .small{color:var(--mn-sub,var(--muted))}
+#drawer .theme-options button.theme-opt{border:1px solid var(--mn-line,var(--line));background:transparent;color:var(--mn-text,var(--text));border-radius:9px;padding:9px 4px;text-align:center;font-weight:800;font-size:12px}
+#drawer .theme-options button.theme-opt.active{background:var(--mn-accent,var(--nav2));border-color:var(--mn-accent,var(--accent));color:var(--mn-on-accent,#fff)}
+#drawer .drawer-acc{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.acc-chev{flex:0 0 auto;font-size:20px;line-height:1;opacity:.8;transition:transform .25s}
+#drawer .drawer-acc.open .acc-chev,#drawer .cat-row.open .acc-chev{transform:rotate(180deg)}
+.cat-acc,.sub-acc{display:grid;grid-template-rows:0fr;transition:grid-template-rows .28s ease}
+.cat-acc.open,.sub-acc.open{grid-template-rows:1fr}
+.cat-acc-inner,.sub-inner{min-height:0;overflow:hidden}
+.cat-acc-inner{background:rgba(127,127,127,.07)}
+.sub-inner{background:rgba(127,127,127,.09)}
+#drawer .cat-row{display:flex;align-items:center;gap:10px;padding:11px 8px 11px 16px;font-weight:700;font-size:15px}
+#drawer .cat-row .cat-name{flex:1;text-align:left;overflow-wrap:anywhere}
+#drawer .cat-row .cat-count{flex:0 0 auto;font-size:12px;font-weight:800;min-width:26px;text-align:center;padding:2px 8px;border-radius:999px;background:rgba(127,127,127,.2);color:var(--mn-sub,var(--muted))}
+#drawer .cat-row.empty .cat-name{opacity:.6}
+#drawer .cat-row.open{box-shadow:inset 3px 0 0 var(--mn-accent,var(--accent))}
+#drawer .cat-row.sub{padding-left:34px;font-weight:600;font-size:14.5px}
+#drawer .cat-row.sub.all{font-weight:800}
+.cat-empty{padding:12px 16px;font-size:14px;color:var(--mn-sub,var(--muted))}
+/* ===== Editor del menú (admin) ===== */
+.menu-previews{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0}
+.mp-box{border:1px solid var(--line);border-radius:10px;padding:10px 8px;font-weight:800;font-size:13.5px;text-align:left;overflow:hidden;line-height:1.3}
+.mp-theme{font-size:10.5px;font-weight:800;margin-bottom:6px}
 </style>
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-messaging-compat.js"></script>
@@ -627,6 +657,8 @@ input[type=file].visually-hidden{position:absolute;width:1px;height:1px;padding:
   <h2>Menú</h2>
   <button type="button" data-action="home">⌂ Inicio</button>
   <button type="button" data-action="all"> Todos los productos</button>
+  <button type="button" class="drawer-acc" id="catAccBtn" aria-expanded="false" aria-controls="catAccList"><span>🛍️ Comprar por categorías</span><span class="acc-chev" aria-hidden="true">⌄</span></button>
+  <div class="cat-acc" id="catAccList"><div class="cat-acc-inner" id="catAccInner"></div></div>
   <button type="button" data-action="admin">⚙ Panel administrador</button>
   <button type="button" data-action="faq">❓ Preguntas frecuentes</button>
   <button type="button" data-action="notify">🔔 Activar notificaciones</button>
@@ -1012,6 +1044,15 @@ input[type=file].visually-hidden{position:absolute;width:1px;height:1px;padding:
    <div id="footerEditor"></div>
    <button class="primary" id="saveFooter" type="button">Guardar pie de página</button>
    <button class="btn" id="resetFooter" type="button" style="margin-left:8px">Restablecer diseño</button>
+  </div>
+
+  <!-- MENÚ LATERAL -->
+  <div class="panel" style="margin-top:14px">
+   <h3>☰ Menú lateral</h3>
+   <p class="small">Controla los colores, la opacidad y la tipografía del menú. En «Automático» el menú se adapta solo a la apariencia elegida (Claro, Medio u Oscuro) y siempre se lee bien. Las vistas previas muestran cómo queda en las tres apariencias.</p>
+   <div id="menuEditor"></div>
+   <button class="primary" id="saveMenuStyle" type="button">Guardar menú</button>
+   <button class="btn" id="resetMenuStyle" type="button" style="margin-left:8px">Restablecer</button>
   </div>
 
   <!-- ESPACIO USADO -->
@@ -1910,6 +1951,7 @@ function renderHero(){
  let searchInput=$("#search");
  if(searchInput) searchInput.placeholder = config.searchPlaceholder || "Buscar productos...";
  applyFonts();
+ applyMenuStyle();
 }
 
 const TEXT_ANIMATIONS=[
@@ -3461,8 +3503,276 @@ function closeZoom(){
  }
 }
 
+/* =========================================================
+   MENÚ LATERAL: estilo editable + "Comprar por categorías"
+========================================================= */
+const MENU_THEMES={
+ light:{label:"Claro",bg:"#ffffff",text:"#17202a",muted:"#667085",line:"#d5d9d9"},
+ dim:{label:"Medio",bg:"#2b3640",text:"#e7ebee",muted:"#8b98a5",line:"#3a4650"},
+ dark:{label:"Oscuro",bg:"#1b1f24",text:"#eef1f4",muted:"#9aa5b1",line:"#2a2f36"}
+};
+const MENU_GROUPS=[
+ {key:"title",label:"Título del menú («Menú»)",type:"text",theme:"text",sample:"Menú",def:"#17202a"},
+ {key:"items",label:"Opciones del menú (Inicio, categorías…)",type:"text",theme:"text",sample:"Todos los productos",def:"#17202a"},
+ {key:"labels",label:"Textos secundarios («Apariencia», cantidades)",type:"text",theme:"muted",sample:"Apariencia · 12",def:"#667085"},
+ {key:"lines",label:"Líneas separadoras",type:"line",theme:"line",def:"#d5d9d9"},
+ {key:"bg",label:"Fondo del menú",type:"bg",theme:"bg",def:"#ffffff"},
+ {key:"accent",label:"Color de acento (opción activa y categoría abierta)",type:"accent",def:"#ff9900"}
+];
+let menuAccOpen=false, menuCatOpen=new Set(), menuDraft=null, menuFontFilterTimer=null;
+
+function menuStyleFor(key){
+ let g=MENU_GROUPS.find(x=>x.key===key);
+ let st=(config.menuStyle && config.menuStyle[key]) || {};
+ return {
+  auto:st.auto!==false,
+  color:/^#[0-9a-f]{6}$/i.test(st.color||"")?st.color:g.def,
+  opacity:Number.isFinite(Number(st.opacity))?Math.min(100,Math.max(10,Number(st.opacity))):100
+ };
+}
+
+function onAccentColor(hex){
+ let c=hexToRgb(hex);
+ return contrastRatio([255,255,255],c)>=contrastRatio([17,17,17],c)?"#ffffff":"#111111";
+}
+
+function applyMenuStyle(){
+ let d=$("#drawer");
+ if(!d)return;
+ const setv=(prop,key,fn)=>{let st=menuStyleFor(key);if(st.auto)d.style.removeProperty(prop);else d.style.setProperty(prop,fn(st));};
+ const rgba=st=>hexToRgba(st.color,st.opacity/100);
+ setv("--mn-title","title",rgba);
+ setv("--mn-text","items",rgba);
+ setv("--mn-sub","labels",rgba);
+ setv("--mn-line","lines",rgba);
+ setv("--mn-bg","bg",st=>st.color);
+ setv("--mn-accent","accent",st=>st.color);
+ let ac=menuStyleFor("accent");
+ if(ac.auto) d.style.removeProperty("--mn-on-accent"); else d.style.setProperty("--mn-on-accent",onAccentColor(ac.color));
+}
+
+function renderMenuCategories(){
+ let inner=$("#catAccInner");
+ if(!inner)return;
+ let h="";
+ (CATEGORY_TREE||[]).forEach(c=>{
+  let n=products.filter(p=>p.cat===c.name).length;
+  let subs=c.subcats||[];
+  let open=menuCatOpen.has(c.name);
+  if(subs.length){
+   h+='<button type="button" class="cat-row has-sub'+(open?' open':'')+(n?'':' empty')+'" data-mcat="'+esc(c.name)+'" aria-expanded="'+open+'"><span class="cat-name">'+esc(c.name)+'</span><span class="cat-count">'+n+'</span><span class="acc-chev" aria-hidden="true">⌄</span></button>'+
+    '<div class="sub-acc'+(open?' open':'')+'"><div class="sub-inner">'+
+    '<button type="button" class="cat-row sub all" data-go-cat="'+esc(c.name)+'"><span class="cat-name">Ver todo en '+esc(c.name)+'</span></button>'+
+    subs.map(sb=>{
+     let sn=products.filter(p=>p.cat===c.name && p.subcat===sb.name).length;
+     return '<button type="button" class="cat-row sub'+(sn?'':' empty')+'" data-go-cat="'+esc(c.name)+'" data-go-sub="'+esc(sb.name)+'"><span class="cat-name">'+esc(sb.name)+'</span><span class="cat-count">'+sn+'</span></button>';
+    }).join("")+
+    '</div></div>';
+  }else{
+   h+='<button type="button" class="cat-row'+(n?'':' empty')+'" data-go-cat="'+esc(c.name)+'"><span class="cat-name">'+esc(c.name)+'</span><span class="cat-count">'+n+'</span></button>';
+  }
+ });
+ inner.innerHTML=h || '<div class="cat-empty">Aún no hay categorías.</div>';
+ let acc=$("#catAccList"), btn=$("#catAccBtn");
+ if(acc) acc.classList.toggle("open",menuAccOpen);
+ if(btn){btn.classList.toggle("open",menuAccOpen);btn.setAttribute("aria-expanded",String(menuAccOpen));}
+}
+
+function goToCatalogFromMenu(cat,subcat){
+ selectedCat=cat||"Todos";
+ selectedSubcat=subcat||"Todas";
+ selectedType="Todas";
+ let s=$("#search"); if(s) s.value="";
+ let d=$("#drawer"); if(d) d.classList.remove("open");
+ renderCategoryBar();
+ renderProducts();
+ let c=$("#catalog");
+ if(c) setTimeout(()=>c.scrollIntoView({behavior:"smooth",block:"start"}),80);
+}
+
+function initMenuAccordion(){
+ let btn=$("#catAccBtn"), inner=$("#catAccInner");
+ if(btn) btn.onclick=()=>{
+  menuAccOpen=!menuAccOpen;
+  btn.classList.toggle("open",menuAccOpen);
+  btn.setAttribute("aria-expanded",String(menuAccOpen));
+  let acc=$("#catAccList"); if(acc) acc.classList.toggle("open",menuAccOpen);
+ };
+ if(inner) inner.addEventListener("click",e=>{
+  let go=e.target.closest("[data-go-cat]");
+  if(go){goToCatalogFromMenu(go.dataset.goCat,go.dataset.goSub||"Todas");return;}
+  let row=e.target.closest("[data-mcat]");
+  if(row){
+   let name=row.dataset.mcat, open=!row.classList.contains("open");
+   row.classList.toggle("open",open);
+   row.setAttribute("aria-expanded",String(open));
+   let sub=row.nextElementSibling;
+   if(sub) sub.classList.toggle("open",open);
+   if(open) menuCatOpen.add(name); else menuCatOpen.delete(name);
+  }
+ });
+ renderMenuCategories();
+}
+
+/* ---------- Editor del menú (admin) ---------- */
+function menuFontOptions(current,filter){
+ const q=(filter||"").trim().toLowerCase();
+ const cats=[["sans","Modernas (sans-serif)"],["serif","Clásicas (serif)"],["display","Decorativas / para títulos"],["hand","Manuscritas / cursivas"],["mono","Monoespaciadas"]];
+ let shown=new Set(), body="";
+ cats.forEach(c=>{
+  let list=FONT_CATALOG.filter(f=>f.cat===c[0] && (!q || f.name.toLowerCase().includes(q)));
+  if(!list.length)return;
+  body+='<optgroup label="'+c[1]+'">'+list.map(f=>{shown.add(f.name);return '<option value="'+esc(f.name)+'"'+(f.name===current?' selected':'')+'>'+esc(f.name)+'</option>';}).join("")+'</optgroup>';
+ });
+ let head='<option value="">Predeterminada</option>';
+ if(current && !shown.has(current)) head+='<option value="'+esc(current)+'" selected>'+esc(current)+'</option>';
+ return head+body;
+}
+
+function menuEffective(key,themeName){
+ let g=MENU_GROUPS.find(x=>x.key===key), st=menuDraft.styles[key], th=MENU_THEMES[themeName];
+ if(st.auto) return {hex:g.type==="accent"?"#ff9900":th[g.theme],alpha:1};
+ return {hex:st.color,alpha:(g.type==="text"||g.type==="line")?st.opacity/100:1};
+}
+
+function updateMenuPreviews(){
+ if(!menuDraft)return;
+ let fp=$("#menuFontPreview");
+ if(fp) fp.style.fontFamily=menuDraft.font?('"'+menuDraft.font+'",system-ui,sans-serif'):"";
+ MENU_GROUPS.forEach(g=>{
+  let pv=$("#mpv-"+g.key);
+  if(!pv)return;
+  let boxes="", cts=[];
+  Object.keys(MENU_THEMES).forEach(t=>{
+   let th=MENU_THEMES[t];
+   let bg=menuEffective("bg",t).hex, bgc=hexToRgb(bg);
+   let items=menuEffective("items",t), fg=menuEffective(g.key,t);
+   let inner="";
+   if(g.type==="text"){
+    inner='<span style="color:'+hexToRgba(fg.hex,fg.alpha)+'">'+esc(g.sample)+'</span>';
+    let r=contrastRatio(blendRgb(hexToRgb(fg.hex),bgc,fg.alpha),bgc);
+    cts.push((r>=4.5?"✅":(r>=3?"⚠️":"⛔"))+" "+th.label+" "+r.toFixed(1)+":1");
+   }else if(g.type==="line"){
+    inner='<span style="display:block;padding:4px 0;border-bottom:2px solid '+hexToRgba(fg.hex,fg.alpha)+';color:'+hexToRgba(items.hex,items.alpha)+'">Inicio</span>';
+   }else if(g.type==="bg"){
+    inner='<span style="color:'+hexToRgba(items.hex,items.alpha)+'">Inicio</span>';
+    let r=contrastRatio(blendRgb(hexToRgb(items.hex),bgc,items.alpha),bgc);
+    cts.push((r>=4.5?"✅":(r>=3?"⚠️":"⛔"))+" "+th.label+" "+r.toFixed(1)+":1");
+   }else{
+    inner='<span style="display:inline-block;padding:4px 10px;border-radius:8px;background:'+fg.hex+';color:'+onAccentColor(fg.hex)+'">Medio</span>';
+   }
+   boxes+='<div class="mp-box" style="background:'+bg+'"><div class="mp-theme" style="color:'+th.muted+'">'+th.label+'</div>'+inner+'</div>';
+  });
+  pv.innerHTML=boxes;
+  let ct=$("#mct-"+g.key);
+  if(ct) ct.textContent="Contraste del texto sobre el fondo — "+cts.join(" · ");
+ });
+}
+
+function renderMenuEditor(){
+ let box=$("#menuEditor");
+ if(!box || !menuDraft)return;
+ let h='<div class="fe-block"><label class="fe-label">Tipografía del menú</label>'+
+  '<div class="field"><label>Buscar fuente</label><input id="menuFontSearch" placeholder="Ej: Poppins, Lato, Pacifico..."></div>'+
+  '<div class="field"><label>Fuente (se aplica a todo el menú)</label><select id="menuFontSel">'+menuFontOptions(menuDraft.font,"")+'</select></div>'+
+  '<div class="font-preview" id="menuFontPreview">Todos los productos · Comprar por categorías</div></div>';
+ MENU_GROUPS.forEach(g=>{
+  let st=menuDraft.styles[g.key];
+  h+='<div class="fe-block"><label class="fe-label">'+esc(g.label)+'</label>'+
+   '<label class="checkbox-wrap"><input type="checkbox" data-m="'+g.key+'.auto"'+(st.auto?' checked':'')+'><span>Automático según la apariencia (recomendado)</span></label>';
+  if(!st.auto){
+   h+='<div class="field"><label>Color</label><input type="color" data-m="'+g.key+'.color" value="'+st.color+'"></div>';
+   if(g.type==="text" || g.type==="line"){
+    h+='<div class="field"><label>Opacidad: <b id="mov-'+g.key+'">'+st.opacity+'%</b></label><input type="range" min="10" max="100" step="5" data-m="'+g.key+'.opacity" value="'+st.opacity+'"></div>';
+   }
+  }
+  h+='<div class="menu-previews" id="mpv-'+g.key+'"></div>';
+  if(g.type==="text" || g.type==="bg") h+='<div class="fe-contrast" id="mct-'+g.key+'"></div>';
+  h+='</div>';
+ });
+ box.innerHTML=h;
+ updateMenuPreviews();
+}
+
+function loadMenuAdmin(){
+ menuDraft={styles:{},font:(config.fonts && config.fonts.menu)||""};
+ MENU_GROUPS.forEach(g=>{menuDraft.styles[g.key]=menuStyleFor(g.key);});
+ renderMenuEditor();
+}
+
+function initMenuEditor(){
+ let box=$("#menuEditor");
+ if(!box)return;
+ box.addEventListener("change",e=>{
+  let el=e.target;
+  if(el.id==="menuFontSel"){
+   menuDraft.font=el.value;
+   if(el.value) loadGoogleFont(el.value);
+   updateMenuPreviews();
+   return;
+  }
+  if(el.dataset && el.dataset.m && el.type==="checkbox"){
+   let kp=el.dataset.m.split(".");
+   menuDraft.styles[kp[0]][kp[1]]=el.checked;
+   renderMenuEditor();
+  }
+ });
+ box.addEventListener("input",e=>{
+  let el=e.target;
+  if(el.id==="menuFontSearch"){
+   clearTimeout(menuFontFilterTimer);
+   menuFontFilterTimer=setTimeout(()=>{let sel=$("#menuFontSel");if(sel)sel.innerHTML=menuFontOptions(menuDraft.font,el.value);},250);
+   return;
+  }
+  if(el.dataset && el.dataset.m && (el.type==="color" || el.type==="range")){
+   let kp=el.dataset.m.split(".");
+   menuDraft.styles[kp[0]][kp[1]]=el.type==="range"?Number(el.value):el.value;
+   let ov=$("#mov-"+kp[0]);
+   if(ov && kp[1]==="opacity") ov.textContent=el.value+"%";
+   updateMenuPreviews();
+  }
+ });
+}
+
+function syncMenuFontToTypography(){
+ if(typeof fontDraft==="object" && fontDraft){
+  if(config.fonts && config.fonts.menu) fontDraft.menu=config.fonts.menu; else delete fontDraft.menu;
+  renderFontZones();
+ }
+}
+
+function saveMenuStyle(){
+ if(!menuDraft)return;
+ let ms={};
+ MENU_GROUPS.forEach(g=>{
+  let st=menuDraft.styles[g.key];
+  ms[g.key]={auto:!!st.auto,color:/^#[0-9a-f]{6}$/i.test(st.color)?st.color:g.def,opacity:Math.min(100,Math.max(10,Math.round(Number(st.opacity)||100)))};
+ });
+ config.menuStyle=ms;
+ config.fonts=Object.assign({},config.fonts||{});
+ if(menuDraft.font && FONT_NAME_OK.test(menuDraft.font)) config.fonts.menu=menuDraft.font; else delete config.fonts.menu;
+ syncMenuFontToTypography();
+ save();
+ applyMenuStyle();
+ applyFonts();
+ toast("Menú guardado");
+}
+
+async function resetMenuStyle(){
+ if(!(await customConfirm("¿Restablecer el menú a su diseño automático original?")))return;
+ delete config.menuStyle;
+ config.fonts=Object.assign({},config.fonts||{});
+ delete config.fonts.menu;
+ syncMenuFontToTypography();
+ save();
+ applyMenuStyle();
+ applyFonts();
+ loadMenuAdmin();
+ toast("Menú restablecido");
+}
+
 function renderAll(){
- renderHero();renderCategoryBar();renderNewsReel();renderCarousel();renderProducts();renderFooter();renderLogo();
+ renderHero();renderCategoryBar();renderNewsReel();renderCarousel();renderProducts();renderFooter();renderLogo();renderMenuCategories();
 }
 
 /* =========================================================
@@ -3620,7 +3930,7 @@ async function enterAdmin(){
 
 function openAdminPanel(){
  $("#admin").classList.add("open");
- loadAdminFields();renderAdminList();renderBannerAdmin();renderLogoAdmin();renderCategoryAdmin();renderNewsAdmin();renderDeliveryZonesAdmin();renderSocialAdmin();loadCartColorAdmin();loadFontsAdmin();renderStorageUsage();loadFooterAdmin();
+ loadAdminFields();renderAdminList();renderBannerAdmin();renderLogoAdmin();renderCategoryAdmin();renderNewsAdmin();renderDeliveryZonesAdmin();renderSocialAdmin();loadCartColorAdmin();loadFontsAdmin();renderStorageUsage();loadFooterAdmin();loadMenuAdmin();
  maybeMigrateToCloud();
 }
 
@@ -4889,6 +5199,10 @@ function bind(){
  document.querySelectorAll(".theme-opt").forEach(b=>{
   b.onclick=()=>{ applyTheme(b.dataset.themeChoice); };
  });
+ initMenuAccordion();
+ initMenuEditor();
+ $("#saveMenuStyle").onclick=saveMenuStyle;
+ $("#resetMenuStyle").onclick=resetMenuStyle;
  $("#currency").onchange=()=>{renderProducts();};
  $("#search").oninput=()=>{renderProducts();renderSearchSuggestions();};
  $("#search").addEventListener("focus",()=>{renderSearchSuggestions();});
