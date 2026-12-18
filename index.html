@@ -750,6 +750,11 @@ input[type=file].visually-hidden{position:absolute;width:1px;height:1px;padding:
      <input id="cfgSearchPlaceholder" maxlength="60" placeholder="Buscar productos...">
     </div>
     <div class="field">
+     <label>☁️ Dirección del servicio de archivos (Hostinger)</label>
+     <input id="cfgMediaApi" placeholder="https://tu-dominio.com/api.php">
+     <div class="small">Aquí se suben las fotos y videos para que todos los clientes los vean. Se activa al escribir la dirección de tu api.php.</div>
+    </div>
+    <div class="field">
      <label>🖼️ Logo de la tienda</label>
      <div class="filebox">
       <div class="logo-preview" id="logoPreview">Sin logo</div>
@@ -1596,6 +1601,93 @@ async function putMedia(blob){
  });
 }
 
+/* =========================================================
+   SERVICIO DE ARCHIVOS EN HOSTINGER (api.php)
+========================================================= */
+function mediaApiBase(){
+ let b=(config.mediaApiBase||"").trim();
+ return /^https:\/\/[^\s]+$/i.test(b) ? b : "";
+}
+
+function isHostedMedia(u){
+ let b=mediaApiBase();
+ if(!b || typeof u!=="string")return false;
+ try{
+  let a=new URL(u), c=new URL(b);
+  return a.origin===c.origin && /\/media\/[a-f0-9]{24}\.[a-z0-9]+$/i.test(a.pathname);
+ }catch(e){return false;}
+}
+
+async function getAdminIdToken(){
+ try{ if(fbAuth && fbAuth.currentUser) return await fbAuth.currentUser.getIdToken(); }catch(e){}
+ return "";
+}
+
+async function hostedCall(action,fields,fileBlob,fileName,onProgress){
+ let base=mediaApiBase();
+ if(!base) throw new Error("El servicio de archivos no está configurado.");
+ let token=await getAdminIdToken();
+ if(!token) throw new Error("Inicia sesión como administrador con tu correo y contraseña.");
+ return new Promise((resolve,reject)=>{
+  let fd=new FormData();
+  fd.append("action",action);
+  fd.append("token",token);
+  Object.keys(fields||{}).forEach(k=>fd.append(k,fields[k]));
+  if(fileBlob) fd.append("file",fileBlob,fileName||"archivo");
+  let xhr=new XMLHttpRequest();
+  xhr.open("POST",base);
+  xhr.timeout=15*60*1000;
+  if(onProgress && xhr.upload) xhr.upload.onprogress=e=>{if(e.lengthComputable)onProgress(Math.round(e.loaded/e.total*100));};
+  xhr.onload=()=>{
+   let j=null;
+   try{j=JSON.parse(xhr.responseText);}catch(e){}
+   if(xhr.status>=200 && xhr.status<300 && j && j.ok) resolve(j);
+   else reject(new Error((j && j.error) || ("El servidor respondió con error "+xhr.status+".")));
+  };
+  xhr.onerror=()=>reject(new Error("No se pudo conectar con el servidor. Revisa tu conexión y la dirección del servicio."));
+  xhr.ontimeout=()=>reject(new Error("La subida tardó demasiado."));
+  xhr.send(fd);
+ });
+}
+
+async function uploadToHostinger(blob,kind){
+ let last=-10;
+ let ext=((blob.type||"").split("/")[1]||"").replace("quicktime","mov");
+ let name=(kind==="video"?"video.":"foto.")+(ext||(kind==="video"?"mp4":"jpg"));
+ let j=await hostedCall("upload",{kind},blob,name,kind==="video"?(pct=>{
+  if(pct>=last+10 || pct===100){last=pct;toast("Subiendo video… "+pct+" %",1800);}
+ }):null);
+ if(!j.url) throw new Error("El servidor no devolvió la dirección del archivo.");
+ return j.url;
+}
+
+async function deleteFromHostinger(url){
+ try{ await hostedCall("delete",{url}); }
+ catch(e){ console.warn("No se pudo borrar el archivo del servidor:",e.message); }
+}
+
+async function fetchServerUsage(){
+ if(!mediaApiBase())return null;
+ try{ return await hostedCall("usage",{}); }
+ catch(e){ console.warn("No se pudo leer el espacio del servidor:",e.message); return null; }
+}
+
+async function uploadMediaPreferCloud(blob,kind){
+ if(mediaApiBase()){
+  try{ return await uploadToHostinger(blob,kind); }
+  catch(e){
+   console.warn("Subida al servidor falló:",e);
+   toast("No se pudo subir al servidor: "+e.message+" Se guardó solo en este dispositivo.",7000);
+   return "";
+  }
+ }
+ if(storageAvailable!==false && initFirebaseIfConfigured() && isAdminAuthed){
+  try{ return await uploadToStorage(blob,kind); }
+  catch(e){ markStorageUnavailable(e); }
+ }
+ return "";
+}
+
 function isCloudUrl(id){
  return typeof id==="string" && /^https?:\/\//.test(id);
 }
@@ -1636,13 +1728,8 @@ async function prepareMedia(file,kind){
  // Prioridad: subir a la nube (Firebase Storage) para que se vea desde cualquier dispositivo.
  // Si Storage todavía no está activado (Fase 2 pendiente), no reintentamos en cada foto —
  // nos quedamos con el respaldo local rápido durante el resto de esta sesión.
- if(storageAvailable!==false && initFirebaseIfConfigured() && isAdminAuthed){
-  try{
-   return await uploadToStorage(blob,kind);
-  }catch(e){
-   markStorageUnavailable(e);
-  }
- }
+ let cloudUrl=await uploadMediaPreferCloud(blob,kind);
+ if(cloudUrl) return cloudUrl;
  // Respaldo: solo local (IndexedDB) — visible únicamente en este dispositivo
  return putMedia(blob);
 }
@@ -1665,6 +1752,7 @@ function getMedia(id){
 function delMedia(id){
  if(!id)return;
  if(isCloudUrl(id)){
+  if(isHostedMedia(id)){ deleteFromHostinger(id); return; }
   if(fbStorage){
    try{ fbStorage.refFromURL(id).delete().catch(()=>{}); }catch(e){}
   }
@@ -2362,13 +2450,8 @@ async function uploadLogo(file){
  try{
   validateMediaFile(file,"image");
   const blob = await resizeImage(file, 512);
-  let id;
-  if(storageAvailable!==false && initFirebaseIfConfigured() && isAdminAuthed){
-   try{ id=await uploadToStorage(blob,"image"); }
-   catch(e){ markStorageUnavailable(e); id=await putMedia(blob); }
-  }else{
-   id=await putMedia(blob);
-  }
+  let id=await uploadMediaPreferCloud(blob,"image");
+  if(!id) id=await putMedia(blob);
   if(config.logo) delMedia(config.logo);
   config.logo=id;
   save();
@@ -3957,6 +4040,7 @@ function loadAdminFields(){
  $("#cfgDeliveryEnabled").checked = config.deliveryBadgeEnabled!==false;
  $("#cfgDeliveryText").value=config.deliveryBadgeText || "";
  $("#cfgSearchPlaceholder").value=config.searchPlaceholder || "Buscar productos...";
+ $("#cfgMediaApi").value=config.mediaApiBase || "";
  $("#cfgFxProxy").value=config.fxProxy || "";
 
  $("#cfgWhatsapp").value=config.whatsappNumber || "";
@@ -4546,13 +4630,8 @@ async function prepareMediaBanner(file,kind){
  }else{
   blob=file;
  }
- if(storageAvailable!==false && initFirebaseIfConfigured() && isAdminAuthed){
-  try{
-   return await uploadToStorage(blob,kind);
-  }catch(e){
-   markStorageUnavailable(e);
-  }
- }
+ let cloudUrl=await uploadMediaPreferCloud(blob,kind);
+ if(cloudUrl) return cloudUrl;
  return putMedia(blob);
 }
 
@@ -4982,7 +5061,9 @@ async function renderStorageUsage(){
  let planGB=Number(config.planStorageGB)>0 ? Number(config.planStorageGB) : 50;
  let capInput=$("#cfgPlanGB");
  if(capInput && document.activeElement!==capInput) capInput.value=planGB;
- let u=await measureMediaUsage();
+ let local=await measureMediaUsage();
+ let sv=await fetchServerUsage();
+ let u=sv ? {photos:sv.photos,videos:sv.videos,other:{count:0,bytes:0}} : local;
  let total=u.photos.bytes+u.videos.bytes+u.other.bytes;
  let pct=total/(planGB*1073741824)*100;
  let level=pct>=90?"high":(pct>=70?"mid":"ok");
@@ -4992,15 +5073,18 @@ async function renderStorageUsage(){
  let pctTxt=total===0?"0":(pct<1?pct.toFixed(2):pct.toFixed(1));
  let width=Math.min(100,Math.max(total>0?1:0,pct));
  let cloud=countCloudMedia();
+ let localOnly=local.photos.count+local.videos.count;
  let html=
   '<div class="usage-row"><span>📷 Fotos</span><strong>'+u.photos.count+' archivos · '+fmtBytes(u.photos.bytes)+'</strong></div>'+
   '<div class="usage-row"><span>🎬 Videos</span><strong>'+u.videos.count+' archivos · '+fmtBytes(u.videos.bytes)+'</strong></div>'+
   (u.other.count?'<div class="usage-row"><span>📁 Otros</span><strong>'+u.other.count+' archivos · '+fmtBytes(u.other.bytes)+'</strong></div>':'')+
-  '<div class="usage-row total"><span>Total usado</span><strong>'+fmtBytes(total)+' de '+planGB+' GB ('+pctTxt+' %)</strong></div>'+
+  '<div class="usage-row total"><span>'+(sv?'Total en tu servidor':'Total usado')+'</span><strong>'+fmtBytes(total)+' de '+planGB+' GB ('+pctTxt+' %)</strong></div>'+
   '<div class="usage-bar"><div class="usage-fill '+level+'" style="width:'+width+'%"></div></div>'+
   '<div class="usage-msg">'+msg+'</div>'+
   (u.videos.max>0?'<div class="small">Video más pesado: '+fmtBytes(u.videos.max)+'</div>':'')+
-  (cloud?'<div class="small">☁️ '+cloud+' archivo(s) están en la nube y no se miden aquí.</div>':'');
+  (sv && localOnly?'<div class="small">📱 '+localOnly+' archivo(s) siguen solo en este dispositivo (sin subir al servidor): '+fmtBytes(local.photos.bytes+local.videos.bytes)+'.</div>':'')+
+  (mediaApiBase() && !sv?'<div class="small">⚠️ No se pudo leer el espacio del servidor. Inicia sesión como administrador (correo y contraseña) y revisa la dirección del servicio.</div>':'')+
+  (!sv && cloud?'<div class="small">☁️ '+cloud+' archivo(s) están en la nube y no se miden aquí.</div>':'');
  box.innerHTML=html;
 }
 
@@ -5308,6 +5392,9 @@ function bind(){
    config.deliveryBadgeEnabled=$("#cfgDeliveryEnabled").checked;
    config.deliveryBadgeText=$("#cfgDeliveryText").value.trim() || "Entregas a Domicilio";
    config.searchPlaceholder=$("#cfgSearchPlaceholder").value.trim().slice(0,60) || "Buscar productos...";
+   let mediaApiVal=$("#cfgMediaApi").value.trim();
+   if(mediaApiVal && !/^https:\/\/[^\s]+$/i.test(mediaApiVal)){toast("La dirección del servicio de archivos debe empezar con https://");mediaApiVal="";}
+   config.mediaApiBase=mediaApiVal;
    config.fxProxy=$("#cfgFxProxy").value.trim();
 
    config.base=$("#cfgBase").value;
