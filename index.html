@@ -1083,6 +1083,11 @@ input[type=file].visually-hidden{position:absolute;width:1px;height:1px;padding:
    <div style="margin-top:14px">
     <button class="btn" id="testHostedBtn" type="button">🔍 Probar servidor de archivos</button>
     <div id="hostedTestResult" class="small" style="margin-top:8px"></div>
+    <div style="margin-top:14px">
+     <button class="btn" id="cloudSyncBtn" type="button">☁️ Sincronizar con la nube ahora</button>
+     <button class="btn" id="diagVisitorBtn" type="button" style="margin-top:8px">🧪 Ver como visitante</button>
+     <div id="cloudSyncResult" class="small" style="margin-top:8px"></div>
+    </div>
    </div>
   </div>
  </div>
@@ -1847,9 +1852,33 @@ function scheduleCloudSync(){
  cloudSyncTimer=setTimeout(syncToCloud,600);
 }
 
-async function syncToCloud(){
- if(!initFirebaseIfConfigured())return;
- if(!isAdminAuthed)return; // solo el admin autenticado puede escribir (coincide con las reglas de seguridad)
+let lastSyncToastAt=0;
+
+function mediaStatsReport(){
+ let st={products:products.length,withPhoto:0,withVideo:0,localOnly:0,logo:"none",news:{total:0,url:0}};
+ products.forEach(p=>{
+  let d=buildCloudProductDoc(p);
+  if(d.images && d.images.length) st.withPhoto++;
+  if(d.video) st.withVideo++;
+  let all=[...(Array.isArray(p.images)?p.images:[]),p.image,p.video].filter(Boolean);
+  if(all.some(x=>!isHttpUrl(x))) st.localOnly++;
+ });
+ if(config.logo) st.logo=isHttpUrl(config.logo)?"url":"local";
+ let nv=Array.isArray(config.newsVideos)?config.newsVideos:[];
+ st.news.total=nv.length;
+ st.news.url=nv.filter(v=>isHttpUrl(v.media)).length;
+ return st;
+}
+
+async function syncToCloud(report){
+ if(!initFirebaseIfConfigured()){
+  if(report) throw new Error("Firebase no está disponible en esta página.");
+  return null;
+ }
+ if(!isAdminAuthed){ // solo el admin autenticado puede escribir (coincide con las reglas de seguridad)
+  if(report) throw new Error("Inicia sesión como administrador con tu correo y contraseña (el PIN local no sincroniza).");
+  return null;
+ }
  try{
   let {password, ...cloudConfig}=config;
   await fbDb.collection("store").doc("config").set(cloudConfig);
@@ -1868,8 +1897,15 @@ async function syncToCloud(){
    if(!localIds.has(doc.id)){delBatch.delete(doc.ref);anyDeletes=true;}
   });
   if(anyDeletes) await delBatch.commit();
+  return mediaStatsReport();
  }catch(e){
   console.warn("No se pudo sincronizar con la nube:",e);
+  if(report) throw e;
+  if(Date.now()-lastSyncToastAt>60000){
+   lastSyncToastAt=Date.now();
+   toast("No se pudo sincronizar con la nube: "+((e && e.message)||e),6000);
+  }
+  return null;
  }
 }
 
@@ -1881,8 +1917,133 @@ async function maybeMigrateToCloud(){
    toast("Subiendo tu catálogo actual a la nube por primera vez…");
    await syncToCloud();
    toast("Catálogo sincronizado — ya es visible para todos");
+   return;
+  }
+  // Autorreparación: si este dispositivo conoce direcciones de fotos o videos que la nube no tiene, las envía.
+  let all=await fbDb.collection("products").get();
+  let cloud={};
+  all.forEach(d=>{cloud[d.id]=d.data();});
+  let need=products.some(p=>{
+   let d=buildCloudProductDoc(p), c=cloud[p.id];
+   if(!c) return true;
+   let cu=(Array.isArray(c.images)?c.images:[]).filter(isHttpUrl);
+   return (d.image||"")!==(isHttpUrl(c.image)?c.image:"")
+    || (d.video||"")!==(isHttpUrl(c.video)?c.video:"")
+    || JSON.stringify(d.images||[])!==JSON.stringify(cu);
+  });
+  if(!need){
+   let cs=await fbDb.collection("store").doc("config").get();
+   let cc=cs.exists?cs.data():{};
+   need=(isHttpUrl(config.logo) && cc.logo!==config.logo)
+    || JSON.stringify((config.newsVideos||[]).map(v=>v.media))!==JSON.stringify((cc.newsVideos||[]).map(v=>v.media));
+  }
+  if(need){
+   let st=await syncToCloud();
+   if(st) toast("Fotos y videos sincronizados con la nube",4000);
   }
  }catch(e){console.warn("No se pudo migrar el catálogo a la nube:",e);}
+}
+
+async function runCloudSyncNow(){
+ let out=$("#cloudSyncResult");
+ if(!out)return;
+ out.textContent="⏳ Enviando a la nube…";
+ try{
+  let st=await syncToCloud(true);
+  let logo=st.logo==="url"?"✅ en el servidor":(st.logo==="local"?"⚠️ solo en este dispositivo":"sin logo");
+  out.innerHTML="✅ <b>Enviado a la nube.</b><br>"+
+   "Productos: "+st.products+" · con foto: "+st.withPhoto+" · con video: "+st.withVideo+"<br>"+
+   "Logo: "+logo+"<br>"+
+   "Lo Nuevo: "+st.news.url+" de "+st.news.total+" videos en el servidor"+
+   (st.localOnly?"<br>⚠️ "+st.localOnly+" producto(s) tienen archivos que siguen solo en este dispositivo y los demás no pueden verlos. Vuelve a subirlos.":"")+
+   ((st.news.total-st.news.url)>0?"<br>⚠️ "+(st.news.total-st.news.url)+" video(s) de Lo Nuevo siguen solo en este dispositivo.":"");
+ }catch(e){
+  out.innerHTML="❌ <b>No se pudo sincronizar:</b> "+esc((e && e.message)||String(e));
+ }
+}
+
+/* ---------- Diagnóstico: lo que realmente ve un visitante ---------- */
+function diagImage(url){
+ return new Promise(res=>{
+  let im=new Image();
+  let t=setTimeout(()=>res("tiempo agotado (15 s)"),15000);
+  im.onload=()=>{clearTimeout(t);res("OK");};
+  im.onerror=()=>{clearTimeout(t);res("FALLA al cargar");};
+  im.src=url+(url.indexOf("?")>-1?"&":"?")+"d="+Date.now();
+ });
+}
+function diagVideo(url){
+ return new Promise(res=>{
+  let v=document.createElement("video");
+  v.muted=true;v.preload="metadata";
+  let t=setTimeout(()=>res("tiempo agotado (20 s)"),20000);
+  v.onloadedmetadata=()=>{clearTimeout(t);res("OK ("+Math.round(v.duration)+" s)");};
+  v.onerror=()=>{clearTimeout(t);res("FALLA (código "+(v.error?v.error.code:"?")+")");};
+  v.src=url;
+ });
+}
+async function diagHead(url){
+ try{
+  let r=await fetch(url,{method:"HEAD",cache:"no-store"});
+  return r.status+" · "+(r.headers.get("content-type")||"sin tipo")+" · rangos: "+(r.headers.get("accept-ranges")||"no");
+ }catch(e){return "no medible desde esta página";}
+}
+
+async function runVisitorDiagnostics(){
+ let L=[];
+ L.push("Dirección: "+location.origin);
+ if(!initFirebaseIfConfigured() || !fbDb){L.push("❌ Firebase no está disponible en esta página.");return L;}
+ let cfg=null, docs=[];
+ try{
+  let cs=await fbDb.collection("store").doc("config").get();
+  cfg=cs.exists?cs.data():null;
+  let ps=await fbDb.collection("products").get();
+  ps.forEach(d=>docs.push({id:d.id,...d.data()}));
+ }catch(e){L.push("❌ No se pudo leer la nube: "+((e && e.message)||e));return L;}
+ L.push("☁️ Lectura de la nube: OK");
+ let withImg=docs.filter(d=>(Array.isArray(d.images)&&d.images.some(isHttpUrl))||isHttpUrl(d.image));
+ let withVid=docs.filter(d=>isHttpUrl(d.video));
+ L.push("Productos en la nube: "+docs.length+" · con foto (https): "+withImg.length+" · con video (https): "+withVid.length);
+ let nv=(cfg && Array.isArray(cfg.newsVideos))?cfg.newsVideos:[];
+ L.push("Logo en la nube: "+(cfg && cfg.logo?(isHttpUrl(cfg.logo)?"dirección https":"id local (otros no lo ven)"):"ninguno"));
+ L.push("Lo Nuevo en la nube: "+nv.length+" video(s) · con https: "+nv.filter(v=>isHttpUrl(v.media)).length);
+ L.push("Servicio de archivos: "+(cfg && cfg.mediaApiBase?"configurado":"NO configurado")+" · proxy elToque: "+(cfg && cfg.fxProxy?"configurado":"NO configurado"));
+ L.push("");
+ L.push("Pruebas de carga desde este navegador:");
+ if(cfg && isHttpUrl(cfg.logo)){
+  L.push("• Logo: "+await diagImage(cfg.logo)+" · "+await diagHead(cfg.logo));
+ }else L.push("• Logo: (sin dirección https para probar)");
+ let imgUrl=null;
+ for(let d of withImg){imgUrl=(Array.isArray(d.images)&&d.images.find(isHttpUrl))||d.image;if(imgUrl)break;}
+ if(imgUrl) L.push("• Foto de producto: "+await diagImage(imgUrl)+" · "+await diagHead(imgUrl));
+ else L.push("• Foto de producto: (ningún producto tiene dirección https en la nube)");
+ let vidUrl=(nv.find(v=>isHttpUrl(v.media))||{}).media || (withVid[0]||{}).video;
+ if(vidUrl) L.push("• Video: "+await diagVideo(vidUrl)+" · "+await diagHead(vidUrl));
+ else L.push("• Video: (ningún video tiene dirección https en la nube)");
+ L.push("");
+ L.push("En esta página: "+products.length+" producto(s) cargados · tasas: "+(($("#rateStatus")||{}).textContent||"?"));
+ return L;
+}
+
+async function showDiagnostics(){
+ let ov=document.getElementById("diagOverlay");
+ if(!ov){
+  ov=document.createElement("div");
+  ov.id="diagOverlay";
+  ov.style.cssText="position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.72);display:flex;align-items:center;justify-content:center;padding:14px";
+  ov.innerHTML='<div style="background:#fff;color:#17202a;border-radius:14px;max-width:560px;width:100%;max-height:90vh;display:flex;flex-direction:column;overflow:hidden"><div style="padding:14px 16px;font-weight:900;border-bottom:1px solid #d5d9d9">🧪 Diagnóstico de la tienda</div><pre id="diagText" style="margin:0;padding:12px 16px;overflow:auto;white-space:pre-wrap;word-break:break-word;font:12.5px/1.5 ui-monospace,Menlo,Consolas,monospace;flex:1"></pre><div style="padding:12px 16px;display:flex;gap:8px;border-top:1px solid #d5d9d9"><button id="diagCopy" type="button" style="flex:1;padding:12px;border:0;border-radius:10px;background:#232f3e;color:#fff;font-weight:800">Copiar</button><button id="diagClose" type="button" style="flex:1;padding:12px;border:1px solid #d5d9d9;border-radius:10px;background:#fff;color:#17202a;font-weight:800">Cerrar</button></div></div>';
+  document.body.appendChild(ov);
+  document.getElementById("diagClose").onclick=()=>{ov.style.display="none";};
+  document.getElementById("diagCopy").onclick=()=>{
+   let t=document.getElementById("diagText").textContent;
+   if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(()=>toast("Copiado"),()=>{});
+  };
+ }
+ ov.style.display="flex";
+ let pre=document.getElementById("diagText");
+ pre.textContent="Ejecutando pruebas…";
+ try{ pre.textContent=(await runVisitorDiagnostics()).join("\n"); }
+ catch(e){ pre.textContent="❌ El diagnóstico falló: "+((e && e.message)||e); }
 }
 
 function watchCloudCatalog(){
@@ -5385,6 +5546,8 @@ function bind(){
  initMenuEditor();
  $("#saveMenuStyle").onclick=saveMenuStyle;
  $("#testHostedBtn").onclick=testHostedServer;
+ $("#cloudSyncBtn").onclick=runCloudSyncNow;
+ $("#diagVisitorBtn").onclick=showDiagnostics;
  $("#resetMenuStyle").onclick=resetMenuStyle;
  $("#currency").onchange=()=>{renderProducts();};
  $("#search").oninput=()=>{renderProducts();renderSearchSuggestions();};
@@ -5617,6 +5780,7 @@ function bind(){
  renderSocialFabs();
  fetchRates();
  setInterval(fetchRates,10*60*1000);
+ if(new URLSearchParams(location.search).get("diag")==="1") setTimeout(showDiagnostics,7000);
  document.addEventListener("visibilitychange",()=>{if(!document.hidden)fetchRates();});
  if(FIREBASE_CONFIG && FIREBASE_CONFIG.apiKey){
   registerPushServiceWorker();
