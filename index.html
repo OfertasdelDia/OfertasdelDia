@@ -1084,6 +1084,8 @@ input[type=file].visually-hidden{position:absolute;width:1px;height:1px;padding:
     <button class="btn" id="testHostedBtn" type="button">🔍 Probar servidor de archivos</button>
     <div id="hostedTestResult" class="small" style="margin-top:8px"></div>
     <div style="margin-top:14px">
+     <button class="btn" id="migrateBtn" type="button">📤 Subir al servidor lo que está solo en este teléfono</button>
+     <div id="migrateResult" class="small" style="margin:8px 0 14px"></div>
      <button class="btn" id="cloudSyncBtn" type="button">☁️ Sincronizar con la nube ahora</button>
      <button class="btn" id="diagVisitorBtn" type="button" style="margin-top:8px">🧪 Ver como visitante</button>
      <div id="cloudSyncResult" class="small" style="margin-top:8px"></div>
@@ -1944,6 +1946,137 @@ async function maybeMigrateToCloud(){
  }catch(e){console.warn("No se pudo migrar el catálogo a la nube:",e);}
 }
 
+/* ---------- Subir de una vez lo que está solo en este dispositivo ---------- */
+let migratingLocalMedia=false;
+
+function isLocalId(v){
+ return typeof v==="string" && v!=="" && !isHttpUrl(v);
+}
+
+function readStoredJSON(key,def){
+ try{let r=localStorage.getItem(key);return r?JSON.parse(r):def;}catch(e){return def;}
+}
+
+/* Ids de archivos locales que los datos actuales siguen usando. */
+function localReferencedIds(){
+ let ids=new Set();
+ const add=v=>{if(isLocalId(v))ids.add(v);};
+ (products||[]).forEach(p=>{add(p.image);(Array.isArray(p.images)?p.images:[]).forEach(add);add(p.video);});
+ add(config.logo);
+ (config.banners||[]).forEach(b=>{add(b.image);add(b.video);});
+ (config.newsVideos||[]).forEach(v=>add(v.media));
+ return ids;
+}
+
+async function planLocalMigration(){
+ let stored={config:readStoredJSON("mercado_config",{})||{}};
+ let refs=new Map(); // id -> lugares donde se usa
+ const add=(id,where)=>{
+  if(!isLocalId(id))return;
+  if(!refs.has(id))refs.set(id,[]);
+  refs.get(id).push(where);
+ };
+ (products||[]).forEach(p=>{
+  add(p.image,p.name);
+  (Array.isArray(p.images)?p.images:[]).forEach(x=>add(x,p.name));
+  add(p.video,p.name);
+ });
+ add(config.logo,"Logo");
+ (config.banners||[]).forEach(b=>{add(b.image,"Banner «"+(b.title||"")+"»");add(b.video,"Banner «"+(b.title||"")+"»");});
+ (config.newsVideos||[]).forEach(v=>add(v.media,"Lo Nuevo «"+(v.title||"")+"»"));
+ // Rescate: lo que la nube sobrescribió en memoria pero este dispositivo todavía recuerda.
+ add(stored.config.logo,"Logo (guardado en este dispositivo)");
+ (Array.isArray(stored.config.banners)?stored.config.banners:[]).forEach(b=>{add(b.image,"Banner «"+(b.title||"")+"»");add(b.video,"Banner «"+(b.title||"")+"»");});
+ (Array.isArray(stored.config.newsVideos)?stored.config.newsVideos:[]).forEach(v=>add(v.media,"Lo Nuevo «"+(v.title||"")+"»"));
+ let found=[], missing=[];
+ for(let [id,where] of refs){
+  let blob=await getMedia(id);
+  if(blob) found.push({id,blob,where}); else missing.push({id,where});
+ }
+ return {stored,refs,found,missing};
+}
+
+async function migrateLocalMedia(){
+ let out=$("#migrateResult");
+ if(!out || migratingLocalMedia)return;
+ if(!mediaApiBase()){out.innerHTML="⚠️ Primero escribe la dirección del servicio de archivos en Configuración general y toca Guardar.";return;}
+ if(!(await getAdminIdToken())){out.innerHTML="❌ Inicia sesión como administrador con tu correo y contraseña (el PIN local no puede subir archivos).";return;}
+ migratingLocalMedia=true;
+ try{
+  out.textContent="⏳ Buscando archivos guardados en este dispositivo…";
+  let plan=await planLocalMigration();
+  const places=arr=>{let u=[...new Set(arr.flatMap(x=>x.where))];return u.slice(0,8).map(esc).join(", ")+(u.length>8?"…":"");};
+  if(!plan.found.length){
+   out.innerHTML="✅ <b>No hay archivos pendientes en este dispositivo.</b>"+
+    (plan.missing.length?"<br>⚠️ "+plan.missing.length+" archivo(s) que los productos mencionan no están en este teléfono (por ejemplo se subieron desde otro): "+places(plan.missing)+". Hay que subirlos de nuevo.":"");
+   return;
+  }
+  let total=plan.found.reduce((a,f)=>a+(f.blob.size||0),0);
+  let okGo=await customConfirm("Se subirán "+plan.found.length+" archivo(s) ("+fmtBytes(total)+") de este dispositivo a tu servidor. Los videos pueden tardar. No cierres ni cambies de pantalla hasta que termine. ¿Continuar?");
+  if(!okGo){out.textContent="Cancelado. No se subió nada.";return;}
+  let idMap={}, fails=[], done=0;
+  for(let f of plan.found){
+   done++;
+   let kind=(f.blob.type||"").indexOf("video/")===0?"video":"image";
+   out.textContent="⏳ Subiendo "+done+" de "+plan.found.length+" ("+(kind==="video"?"video":"foto")+", "+fmtBytes(f.blob.size||0)+")…";
+   try{
+    let url=await uploadToHostinger(f.blob,kind);
+    if(kind==="image"){
+     let v=await diagImage(url);
+     if(v!=="OK") throw new Error("la foto subió pero el navegador no pudo abrirla ("+v+")");
+    }
+    idMap[f.id]=url;
+   }catch(e){
+    fails.push({where:f.where[0],err:(e&&e.message)||String(e)});
+   }
+  }
+  // 1) sustituir ids por direcciones en los datos actuales
+  const rp=v=>idMap[v]||v;
+  products.forEach(pr=>{
+   pr.image=rp(pr.image);
+   pr.images=[...new Set((Array.isArray(pr.images)?pr.images:[]).map(rp))];
+   pr.video=rp(pr.video);
+  });
+  config.logo=rp(config.logo);
+  (config.banners||[]).forEach(b=>{b.image=rp(b.image);b.video=rp(b.video);});
+  (config.newsVideos||[]).forEach(v=>{v.media=rp(v.media);});
+  // 2) rescatar lo que la nube había sobrescrito en memoria
+  let st=plan.stored.config, rescued=[];
+  if(isLocalId(st.logo) && idMap[st.logo] && !(isLocalId(config.logo))){
+   let live=isHttpUrl(config.logo)?(await diagImage(config.logo))==="OK":false;
+   if(!live){config.logo=idMap[st.logo];rescued.push("logo");}
+  }
+  const rescueList=(key,fields)=>{
+   if(!Array.isArray(st[key]))return;
+   if(!Array.isArray(config[key]))config[key]=[];
+   st[key].forEach(it=>{
+    if(!it || config[key].some(x=>x.id===it.id))return;
+    let copy={...it};
+    let any=false;
+    fields.forEach(fl=>{if(idMap[copy[fl]]){copy[fl]=idMap[copy[fl]];any=true;}});
+    if(any){config[key].push(copy);rescued.push(key==="newsVideos"?"video de Lo Nuevo":"banner");}
+   });
+  };
+  rescueList("newsVideos",["media"]);
+  rescueList("banners",["image","video"]);
+  save();
+  renderAll();
+  renderLogo();
+  if(typeof renderNewsReel==="function")renderNewsReel();
+  let okN=Object.keys(idMap).length;
+  out.innerHTML=(okN?"✅ <b>Se subieron "+okN+" de "+plan.found.length+" archivo(s) al servidor.</b>":"❌ <b>No se pudo subir ningún archivo.</b>")+
+   (rescued.length?"<br>♻️ Recuperado: "+[...new Set(rescued)].join(", ")+".":"")+
+   (fails.length?"<br>❌ Fallaron "+fails.length+": "+fails.slice(0,5).map(f=>esc(f.where)+" ("+esc(f.err)+")").join("; ")+". Siguen en este teléfono; puedes reintentar.":"")+
+   (plan.missing.length?"<br>⚠️ "+plan.missing.length+" archivo(s) mencionados no estaban en este teléfono: "+places(plan.missing)+". Hay que subirlos de nuevo.":"")+
+   "<br>Las copias originales siguen en este teléfono como respaldo. Revisa en «Ver como visitante» que todo cargue.";
+  renderStorageUsage();
+ }catch(e){
+  out.innerHTML="❌ <b>No se pudo completar:</b> "+esc((e && e.message)||String(e));
+ }finally{
+  migratingLocalMedia=false;
+ }
+}
+
 async function runCloudSyncNow(){
  let out=$("#cloudSyncResult");
  if(!out)return;
@@ -2632,9 +2765,15 @@ async function renderLogo(){
  let u = config.logo ? await mediaUrl(config.logo) : "";
 
  if(u){
-  if(headerImg){headerImg.src=u;headerImg.classList.remove("hidden");}
+  if(headerImg){
+   headerImg.onerror=()=>{headerImg.classList.add("hidden");};
+   headerImg.src=u;
+   headerImg.classList.remove("hidden");
+  }
   if(splashInner){
    splashInner.innerHTML=`<img src="${u}" alt="Logo">`;
+   let si=splashInner.querySelector("img");
+   if(si) si.onerror=()=>{splashInner.innerHTML=`<span id="splashLogoEmoji">🛍️</span>`;};
   }
  }else{
   if(headerImg){headerImg.src="";headerImg.classList.add("hidden");}
@@ -2648,6 +2787,8 @@ async function renderLogoAdmin(){
  if(config.logo){
   let u=await mediaUrl(config.logo);
   box.innerHTML = u ? `<img src="${u}" alt="Logo actual">` : "Sin logo";
+  let li=box.querySelector("img");
+  if(li) li.onerror=()=>{box.textContent="⚠️ El archivo del logo ya no está en el servidor. Vuelve a subirlo.";};
  }else{
   box.innerHTML="Sin logo";
  }
@@ -2932,6 +3073,17 @@ async function renderNewsReel(){
      setNewsMuted(videoEl,true);
     }
    };
+  }
+  if(videoEl){
+   videoEl.addEventListener("error",()=>{
+    if(newsObserver) newsObserver.unobserve(videoEl);
+    if(isAdminAuthed){
+     card.innerHTML=`<div style="height:100%;display:grid;place-items:center;text-align:center;padding:10px;font-size:13px;font-weight:800;color:#fff">⚠️ Video no disponible en el servidor.<br>Vuelve a subirlo.</div>`;
+    }else{
+     card.remove();
+     if(!b.querySelector(".news-card")) b.innerHTML=`<div class="empty">Pronto habrá novedades.</div>`;
+    }
+   },{once:true});
   }
   if(videoEl && newsObserver) newsObserver.observe(videoEl);
  }
@@ -5316,7 +5468,9 @@ async function renderStorageUsage(){
  let pctTxt=total===0?"0":(pct<1?pct.toFixed(2):pct.toFixed(1));
  let width=Math.min(100,Math.max(total>0?1:0,pct));
  let cloud=countCloudMedia();
- let localOnly=local.photos.count+local.videos.count;
+ let loIds=[...localReferencedIds()], loCount=0, loBytes=0;
+ for(let id of loIds){let lb=await getMedia(id);if(lb){loCount++;loBytes+=lb.size||0;}}
+ let localOnly=loCount;
  let html=
   '<div class="usage-row"><span>📷 Fotos</span><strong>'+u.photos.count+' archivos · '+fmtBytes(u.photos.bytes)+'</strong></div>'+
   '<div class="usage-row"><span>🎬 Videos</span><strong>'+u.videos.count+' archivos · '+fmtBytes(u.videos.bytes)+'</strong></div>'+
@@ -5325,7 +5479,7 @@ async function renderStorageUsage(){
   '<div class="usage-bar"><div class="usage-fill '+level+'" style="width:'+width+'%"></div></div>'+
   '<div class="usage-msg">'+msg+'</div>'+
   (u.videos.max>0?'<div class="small">Video más pesado: '+fmtBytes(u.videos.max)+'</div>':'')+
-  (sv && localOnly?'<div class="small">📱 '+localOnly+' archivo(s) siguen solo en este dispositivo (sin subir al servidor): '+fmtBytes(local.photos.bytes+local.videos.bytes)+'.</div>':'')+
+  (sv && localOnly?'<div class="small">📱 '+localOnly+' archivo(s) siguen solo en este dispositivo (sin subir al servidor): '+fmtBytes(loBytes)+'. Usa «Subir al servidor lo que está solo en este teléfono».</div>':'')+
   (mediaApiBase() && !sv?'<div class="small">⚠️ No se pudo leer el espacio del servidor. Inicia sesión como administrador (correo y contraseña) y revisa la dirección del servicio.</div>':'')+
   (!sv && cloud?'<div class="small">☁️ '+cloud+' archivo(s) están en la nube y no se miden aquí.</div>':'');
  box.innerHTML=html;
@@ -5547,6 +5701,7 @@ function bind(){
  $("#saveMenuStyle").onclick=saveMenuStyle;
  $("#testHostedBtn").onclick=testHostedServer;
  $("#cloudSyncBtn").onclick=runCloudSyncNow;
+ $("#migrateBtn").onclick=migrateLocalMedia;
  $("#diagVisitorBtn").onclick=showDiagnostics;
  $("#resetMenuStyle").onclick=resetMenuStyle;
  $("#currency").onchange=()=>{renderProducts();};
