@@ -1,7 +1,7 @@
 ## Hi there 👋
 
 <!--
-**OfertasdelDia/OfertasdelDia** is a ✨ _special_ ✨ repository because its `README.md` (this file) appears on your GitHub profile.
+**OfertasdelDia/OfertasdelDia** is a ✨ _special_ ✨ repository because its `README.md` (this file) appears on your GitHub profile. 
 
 Here are some ideas to get you started:
 
