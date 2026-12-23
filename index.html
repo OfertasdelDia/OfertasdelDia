@@ -1086,6 +1086,8 @@ input[type=file].visually-hidden{position:absolute;width:1px;height:1px;padding:
     <div style="margin-top:14px">
      <button class="btn" id="migrateBtn" type="button">📤 Subir al servidor lo que está solo en este teléfono</button>
      <div id="migrateResult" class="small" style="margin:8px 0 14px"></div>
+     <button class="btn" id="missingBtn" type="button">🔎 Revisar archivos faltantes</button>
+     <div id="missingResult" class="small" style="margin:8px 0 14px"></div>
      <button class="btn" id="cloudSyncBtn" type="button">☁️ Sincronizar con la nube ahora</button>
      <button class="btn" id="diagVisitorBtn" type="button" style="margin-top:8px">🧪 Ver como visitante</button>
      <div id="cloudSyncResult" class="small" style="margin-top:8px"></div>
@@ -2074,6 +2076,83 @@ async function migrateLocalMedia(){
   out.innerHTML="❌ <b>No se pudo completar:</b> "+esc((e && e.message)||String(e));
  }finally{
   migratingLocalMedia=false;
+ }
+}
+
+/* ---------- Revisión de archivos faltantes ---------- */
+const BAG_PLACEHOLDER="data:image/svg+xml;utf8,"+encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' fill='#eef1f4'/><text x='50' y='64' font-size='46' text-anchor='middle'>🛍️</text></svg>");
+
+/* Si una foto del servidor ya no existe, se muestra el dibujo de la bolsita y no un ícono roto. */
+document.addEventListener("error",e=>{
+ let t=e.target;
+ if(!t || t.tagName!=="IMG" || t.dataset.fallbackDone)return;
+ if(!/\/media\/[a-f0-9]{24}\./i.test(t.getAttribute("src")||""))return;
+ t.dataset.fallbackDone="1";
+ t.alt="";
+ t.style.objectFit="contain";
+ t.src=BAG_PLACEHOLDER;
+},true);
+
+let checkingMissing=false;
+
+async function checkMissingMedia(){
+ let out=$("#missingResult");
+ if(!out || checkingMissing)return;
+ checkingMissing=true;
+ try{
+  let items=[];
+  (products||[]).forEach(p=>{
+   (Array.isArray(p.images)?p.images:[]).filter(isHttpUrl).forEach(u=>items.push({url:u,kind:"image",where:p.name}));
+   if(isHttpUrl(p.video)) items.push({url:p.video,kind:"video",where:p.name});
+  });
+  if(isHttpUrl(config.logo)) items.push({url:config.logo,kind:"image",where:"Logo"});
+  (config.newsVideos||[]).forEach(v=>{if(isHttpUrl(v.media))items.push({url:v.media,kind:"video",where:"Lo Nuevo «"+(v.title||"")+"»"});});
+  (config.banners||[]).forEach(b=>{
+   if(isHttpUrl(b.image))items.push({url:b.image,kind:"image",where:"Banner «"+(b.title||"")+"»"});
+   if(isHttpUrl(b.video))items.push({url:b.video,kind:"video",where:"Banner «"+(b.title||"")+"»"});
+  });
+  let urls=[...new Map(items.map(i=>[i.url,i])).values()];
+  if(!urls.length){out.innerHTML="ℹ️ Ningún producto tiene fotos ni videos en el servidor todavía.";return;}
+  let result={}, idx=0, done=0;
+  const worker=async()=>{
+   while(idx<urls.length){
+    let it=urls[idx++];
+    out.textContent="⏳ Revisando "+(done+1)+" de "+urls.length+"…";
+    let r=it.kind==="video"?await diagVideo(it.url):await diagImage(it.url);
+    result[it.url]=(r==="OK"||r.indexOf("OK")===0);
+    done++;
+   }
+  };
+  await Promise.all([worker(),worker(),worker()]);
+  let dead=new Set(urls.filter(u=>!result[u.url]).map(u=>u.url));
+  let deadItems=items.filter(i=>dead.has(i.url));
+  if(!dead.size){
+   out.innerHTML="✅ <b>Todos los archivos responden ("+urls.length+" revisados).</b> Nada falta.";
+   return;
+  }
+  let lines=[...new Set(deadItems.map(i=>(i.kind==="video"?"🎬 ":"📷 ")+esc(i.where)))];
+  out.innerHTML="❌ <b>"+dead.size+" de "+urls.length+" archivo(s) ya no existen en el servidor:</b><br>"+
+   lines.slice(0,14).join("<br>")+(lines.length>14?"<br>…":"")+
+   "<br>Estos hay que subirlos de nuevo.";
+  let okClean=await customConfirm("¿Quitar de los productos y de la configuración las "+dead.size+" direcciones de archivos que ya no existen? Así los clientes verán el dibujo de la bolsita en lugar de una imagen rota, y tú sabrás qué falta. Esto no borra nada del servidor.");
+  if(!okClean){out.innerHTML+="<br>No se cambió nada.";return;}
+  products.forEach(p=>{
+   if(Array.isArray(p.images)) p.images=p.images.filter(u=>!dead.has(u));
+   if(dead.has(p.image)) p.image=(p.images&&p.images[0])||"";
+   if(dead.has(p.video)) p.video="";
+  });
+  if(dead.has(config.logo)) config.logo="";
+  if(Array.isArray(config.newsVideos)) config.newsVideos=config.newsVideos.filter(v=>!dead.has(v.media));
+  (config.banners||[]).forEach(b=>{if(dead.has(b.image))b.image="";if(dead.has(b.video))b.video="";});
+  save();
+  renderAll();
+  renderLogo();
+  if(typeof renderNewsReel==="function")renderNewsReel();
+  out.innerHTML="🧹 <b>Listo: se quitaron "+dead.size+" direcciones rotas.</b><br>Productos y secciones afectados:<br>"+lines.slice(0,14).join("<br>")+"<br>Súbeles de nuevo su foto o video desde el panel.";
+ }catch(e){
+  out.innerHTML="❌ No se pudo completar la revisión: "+esc((e && e.message)||String(e));
+ }finally{
+  checkingMissing=false;
  }
 }
 
@@ -5702,6 +5781,7 @@ function bind(){
  $("#testHostedBtn").onclick=testHostedServer;
  $("#cloudSyncBtn").onclick=runCloudSyncNow;
  $("#migrateBtn").onclick=migrateLocalMedia;
+ $("#missingBtn").onclick=checkMissingMedia;
  $("#diagVisitorBtn").onclick=showDiagnostics;
  $("#resetMenuStyle").onclick=resetMenuStyle;
  $("#currency").onchange=()=>{renderProducts();};
