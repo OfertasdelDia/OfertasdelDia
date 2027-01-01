@@ -554,6 +554,16 @@ input[type=file].visually-hidden{position:absolute;width:1px;height:1px;padding:
 .menu-previews{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0}
 .mp-box{border:1px solid var(--line);border-radius:10px;padding:10px 8px;font-weight:800;font-size:13.5px;text-align:left;overflow:hidden;line-height:1.3}
 .mp-theme{font-size:10.5px;font-weight:800;margin-bottom:6px}
+
+/* ===== Barra de búsqueda idéntica en las tres apariencias ===== */
+[data-theme="dim"] .search,[data-theme="dark"] .search{background:#fff;border-color:#e2e5e8}
+.search input{background:transparent;color:#17202a;height:100%}
+.search input::placeholder{color:#7a838c}
+[data-theme="dim"] .search-clear,[data-theme="dark"] .search-clear{color:#98a2ae}
+/* ===== Marca (logo y nombre) sin parpadeo al abrir ===== */
+.splash.brand-pending .logo-mark,.splash.brand-pending .logo-name{visibility:hidden}
+/* ===== Verificación en dos pasos en el acceso ===== */
+#adminLogin.code-mode #adminEmailInput,#adminLogin.code-mode #adminPinInput,#adminLogin.code-mode #adminForgotPass{display:none}
 </style>
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-messaging-compat.js"></script>
@@ -565,7 +575,7 @@ input[type=file].visually-hidden{position:absolute;width:1px;height:1px;padding:
 <body>
 
 <!-- ================= SPLASH ================= -->
-<div id="splash" class="splash">
+<div id="splash" class="splash brand-pending">
  <div class="logo-wrap">
   <div class="logo-mark" id="splashLogoMark"><div class="logo-inner" id="splashLogoInner"><span id="splashLogoEmoji">🛍️</span></div></div>
   <div class="logo-name" id="splashLogoName">MERCADO</div>
@@ -668,7 +678,7 @@ input[type=file].visually-hidden{position:absolute;width:1px;height:1px;padding:
   <button type="button" data-action="all"> Todos los productos</button>
   <button type="button" class="drawer-acc" id="catAccBtn" aria-expanded="false" aria-controls="catAccList"><span>🛍️ Comprar por categorías</span><span class="acc-chev" aria-hidden="true">⌄</span></button>
   <div class="cat-acc" id="catAccList"><div class="cat-acc-inner" id="catAccInner"></div></div>
-  <button type="button" data-action="admin">⚙ Panel administrador</button>
+  <button type="button" data-action="admin" id="menuAdminBtn" style="display:none">⚙ Panel administrador</button>
   <button type="button" data-action="faq">❓ Preguntas frecuentes</button>
   <button type="button" data-action="notify">🔔 Activar notificaciones</button>
   <div class="drawer-theme">
@@ -708,7 +718,15 @@ input[type=file].visually-hidden{position:absolute;width:1px;height:1px;padding:
   <input id="adminEmailInput" type="email" class="hidden" placeholder="Correo del administrador" autocomplete="username" aria-label="Correo de administrador" style="margin-bottom:10px">
   <input id="adminPinInput" type="password" maxlength="60" placeholder="Contraseña" autocomplete="current-password" aria-label="Contraseña de administrador">
   <p class="small" id="adminLoginError" style="color:#c62828;text-align:left;min-height:16px;margin:6px 0 0"></p>
-  <div class="admin-login-actions">
+  <div id="adminCodeStep" class="hidden">
+   <input id="adminCodeInput" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="24" placeholder="Código de 6 dígitos" aria-label="Código de verificación">
+   <div class="admin-login-actions" style="margin-top:10px">
+    <button type="button" id="adminCodeCancel">Salir</button>
+    <button type="button" id="adminCodeVerify">Verificar</button>
+   </div>
+   <p class="small" style="margin:10px 0 0">¿Sin tu teléfono? Escribe uno de tus códigos de recuperación.</p>
+  </div>
+  <div class="admin-login-actions" id="adminLoginActions">
    <button type="button" id="adminLoginCancel">Cancelar</button>
    <button type="button" id="adminLoginEnter">Entrar</button>
   </div>
@@ -791,6 +809,36 @@ input[type=file].visually-hidden{position:absolute;width:1px;height:1px;padding:
      <p class="small">Sesión activa: <strong id="firebasePassEmail">—</strong></p>
      <button class="primary" id="sendPassResetBtn" type="button">📧 Enviar correo para restablecer contraseña</button>
      <button class="btn" id="signOutBtn" type="button" style="margin-top:8px;width:100%">Cerrar sesión</button>
+    </div>
+    <div id="twofaBlock" style="margin:16px 0;padding-top:14px;border-top:1px solid var(--line)">
+     <h4 style="margin:0 0 6px">🔐 Verificación en dos pasos (2FA)</h4>
+     <p class="small">Además de tu contraseña, el panel pedirá un código de 6 dígitos que genera una app de tu teléfono (Google Authenticator, Microsoft Authenticator, Authy, 2FAS…). Aunque alguien conozca tu contraseña, no podrá entrar sin tu teléfono.</p>
+     <div id="twofaStatus" class="small" style="font-weight:800">Comprobando…</div>
+     <div id="twofaSetup" class="hidden" style="margin-top:10px">
+      <ol class="small" style="padding-left:18px;margin:6px 0">
+       <li>Instala o abre tu app de autenticación.</li>
+       <li>Toca «Añadir en mi app» (o escribe la clave a mano).</li>
+       <li>Escribe aquí el código de 6 dígitos que te muestre y confirma.</li>
+      </ol>
+      <a id="twofaOpenApp" class="btn" style="display:block;text-align:center;text-decoration:none;margin:8px 0" href="#">📲 Añadir en mi app de autenticación</a>
+      <div class="small">O escribe esta clave a mano (tipo: basada en tiempo):</div>
+      <div id="twofaSecret" style="font:800 16px ui-monospace,Menlo,Consolas,monospace;letter-spacing:1px;word-break:break-all;margin:6px 0"></div>
+      <button class="btn" id="twofaCopySecret" type="button">Copiar clave</button>
+      <div class="field" style="margin-top:10px"><label>Código de 6 dígitos</label><input id="twofaCode" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="123456"></div>
+      <button class="primary" id="twofaConfirmBtn" type="button">Confirmar y activar</button>
+     </div>
+     <div id="twofaRecovery" class="hidden" style="margin-top:12px;padding:12px;border:2px solid #ff9900;border-radius:10px">
+      <b>Guarda estos códigos de recuperación</b>
+      <p class="small">Sirven si pierdes el teléfono. Cada uno funciona una sola vez y no se volverán a mostrar.</p>
+      <pre id="twofaRecoveryList" style="margin:6px 0;font:800 15px ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap"></pre>
+      <button class="btn" id="twofaCopyRecovery" type="button">Copiar códigos</button>
+     </div>
+     <div style="margin-top:10px">
+      <button class="primary" id="twofaEnableBtn" type="button">Activar verificación en dos pasos</button>
+      <button class="btn" id="twofaDisableBtn" type="button" style="width:100%">Desactivar</button>
+     </div>
+     <label class="checkbox-wrap" style="margin-top:14px"><input type="checkbox" id="showAdminEntry"><span>Mostrar «⚙ Panel administrador» en el menú de este dispositivo</span></label>
+     <p class="small">Para tus clientes ese botón está oculto. Tú puedes entrar siempre tocando <b>7 veces seguidas el logo</b> de la tienda, o abriendo la dirección de tu tienda con <b>#acceso</b> al final.</p>
     </div>
     <div id="localPassBlock">
      <p class="small">⚠️ Modo local (sin Firebase configurado todavía) — esta contraseña solo se guarda en este dispositivo y es visible en el código fuente. Configura Firebase Authentication para seguridad real (ver guía).</p>
@@ -1067,6 +1115,14 @@ input[type=file].visually-hidden{position:absolute;width:1px;height:1px;padding:
    <div id="menuEditor"></div>
    <button class="primary" id="saveMenuStyle" type="button">Guardar menú</button>
    <button class="btn" id="resetMenuStyle" type="button" style="margin-left:8px">Restablecer</button>
+  </div>
+
+  <!-- PRODUCTOS SIN FOTO -->
+  <div class="panel" style="margin-top:14px">
+   <h3>📷 Productos sin foto <span id="noPhotoCount"></span></h3>
+   <p class="small">Toca «Añadir foto», elige la imagen de tu galería y listo: se sube a tu servidor y se guarda sola. Puedes elegir varias fotos a la vez.</p>
+   <div id="noPhotoList"></div>
+   <input type="file" id="noPhotoFile" accept="image/*" multiple hidden>
   </div>
 
   <!-- ESPACIO USADO -->
@@ -1639,7 +1695,7 @@ async function getAdminIdToken(){
  return "";
 }
 
-async function hostedCall(action,fields,fileBlob,fileName,onProgress){
+async function hostedCallRaw(action,fields,fileBlob,fileName,onProgress){
  let base=mediaApiBase();
  if(!base) throw new Error("El servicio de archivos no está configurado.");
  let token=await getAdminIdToken();
@@ -1658,12 +1714,30 @@ async function hostedCall(action,fields,fileBlob,fileName,onProgress){
    let j=null;
    try{j=JSON.parse(xhr.responseText);}catch(e){}
    if(xhr.status>=200 && xhr.status<300 && j && j.ok) resolve(j);
-   else reject(new Error((j && j.error) || ("El servidor respondió con error "+xhr.status+".")));
+   else{
+    let er=new Error((j && j.error) || ("El servidor respondió con error "+xhr.status+"."));
+    er.code=(j && j.code) || "";
+    reject(er);
+   }
   };
   xhr.onerror=()=>reject(new Error("No se pudo conectar con el servidor. Revisa tu conexión y la dirección del servicio."));
   xhr.ontimeout=()=>reject(new Error("La subida tardó demasiado."));
   xhr.send(fd);
  });
+}
+
+async function hostedCall(action,fields,fileBlob,fileName,onProgress){
+ try{
+  return await hostedCallRaw(action,fields,fileBlob,fileName,onProgress);
+ }catch(e){
+  if(e && e.code==="twofa_required" && action.indexOf("twofa_")!==0){
+   let code=await customPrompt("Escribe el código de tu app de autenticación (6 dígitos) o un código de recuperación");
+   if(!code) throw e;
+   await hostedCallRaw("twofa_verify",{code:String(code).trim()});
+   return await hostedCallRaw(action,fields,fileBlob,fileName,onProgress);
+  }
+  throw e;
+ }
 }
 
 async function uploadToHostinger(blob,kind){
@@ -1684,7 +1758,7 @@ async function deleteFromHostinger(url){
 
 async function fetchServerUsage(){
  if(!mediaApiBase())return null;
- try{ return await hostedCall("usage",{}); }
+ try{ let r=await hostedCall("usage",{}); return (r && r.photos && r.videos)?r:null; }
  catch(e){ console.warn("No se pudo leer el espacio del servidor:",e.message); return null; }
 }
 
@@ -1790,6 +1864,7 @@ async function mediaUrl(id){
    LOCAL STORAGE
 ========================================================= */
 function save(){
+ saveBrandCache();
  try{
   localStorage.setItem("mercado_products",JSON.stringify(products));
   localStorage.setItem("mercado_config",JSON.stringify(config));
@@ -2156,6 +2231,73 @@ async function checkMissingMedia(){
  }
 }
 
+/* ---------- Productos sin foto: añadir fotos a un toque ---------- */
+function renderNoPhotoList(){
+ let box=$("#noPhotoList");
+ if(!box)return;
+ let list=(products||[]).filter(p=>!p.image && !(Array.isArray(p.images) && p.images.length));
+ let cnt=$("#noPhotoCount");
+ if(cnt) cnt.textContent=list.length?"("+list.length+")":"";
+ if(!list.length){box.innerHTML='<div class="small">✅ Todos los productos tienen foto.</div>';return;}
+ box.innerHTML=list.map(p=>
+  '<div class="nophoto-row" data-pid="'+esc(p.id)+'" style="display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)">'+
+  '<div style="flex:1;min-width:0;font-weight:800;overflow-wrap:anywhere">'+esc(p.name)+'</div>'+
+  '<button type="button" class="btn nophoto-btn" style="flex:0 0 auto">📷 Añadir foto</button></div>'
+ ).join("");
+}
+
+async function addPhotosToProduct(pid,files){
+ let pr=products.find(x=>x.id===pid);
+ if(!pr)return;
+ let row=document.querySelector('#noPhotoList [data-pid="'+pid+'"]');
+ let btn=row && row.querySelector(".nophoto-btn");
+ if(btn){btn.disabled=true;btn.textContent="⏳ Subiendo…";}
+ let ok=0, errors=[];
+ for(let f of files){
+  try{
+   let id=await prepareMedia(f,"image");
+   if(!isHttpUrl(id)){
+    if(id) delMedia(id);
+    throw new Error("no se pudo subir al servidor");
+   }
+   if(!Array.isArray(pr.images)) pr.images=[];
+   pr.images.push(id);
+   if(!pr.image) pr.image=id;
+   ok++;
+  }catch(e){
+   errors.push((e && e.message)||String(e));
+  }
+ }
+ if(ok){
+  save();
+  renderAll();
+  if(typeof renderAdminList==="function")renderAdminList();
+  toast("✅ "+(ok>1?ok+" fotos añadidas":"Foto añadida")+" a «"+pr.name+"»",3500);
+ }
+ if(errors.length){
+  toast("⚠️ «"+pr.name+"»: "+errors[0],6000);
+  renderNoPhotoList();
+ }
+}
+
+function initNoPhotoPanel(){
+ let list=$("#noPhotoList"), inp=$("#noPhotoFile");
+ if(!list || !inp)return;
+ list.addEventListener("click",e=>{
+  let b=e.target.closest(".nophoto-btn");
+  if(!b || b.disabled)return;
+  let row=b.closest("[data-pid]");
+  inp.dataset.pid=row.dataset.pid;
+  inp.value="";
+  inp.click();
+ });
+ inp.addEventListener("change",async e=>{
+  let pid=inp.dataset.pid, files=Array.from(inp.files||[]);
+  inp.value="";
+  if(pid && files.length) await addPhotosToProduct(pid,files);
+ });
+}
+
 async function runCloudSyncNow(){
  let out=$("#cloudSyncResult");
  if(!out)return;
@@ -2265,6 +2407,7 @@ function watchCloudCatalog(){
    let cloudConfig=snap.data();
    let prevFx=config.fxProxy||"";
    config={...config, ...cloudConfig, password:config.password};
+   saveBrandCache();brandKnown=true;
    if(!cloudConfig.footer) config.footer=buildDefaultFooter();
    if(Array.isArray(config.categoryTree) && config.categoryTree.length){
     CATEGORY_TREE=config.categoryTree;
@@ -2272,6 +2415,7 @@ function watchCloudCatalog(){
    renderAll();
    renderSocialFabs();
    if((config.fxProxy||"")!==prevFx) fetchRates();
+   brandReady();
    let adminPanel=$("#admin");
    if(adminPanel && adminPanel.classList.contains("open")){
     loadAdminFields();renderBannerAdmin();renderCategoryAdmin();renderDeliveryZonesAdmin();renderSocialAdmin();loadCartColorAdmin();
@@ -2938,12 +3082,9 @@ let authWatching=false;
 function watchAuthState(){
  if(authWatching || !fbAuth)return;
  authWatching=true;
- fbAuth.onAuthStateChanged(user=>{
-  isAdminAuthed=!!user;
-  if(user){
-   closeAdminLogin();
-   openAdminPanel();
-  }
+ fbAuth.onAuthStateChanged(async user=>{
+  if(!user){isAdminAuthed=false;return;}
+  await resolveAdminSession(adminLoginInProgress);
  });
 }
 
@@ -4309,13 +4450,15 @@ async function resetMenuStyle(){
 }
 
 function renderAll(){
- renderHero();renderCategoryBar();renderNewsReel();renderCarousel();renderProducts();renderFooter();renderLogo();renderMenuCategories();
+ renderHero();renderCategoryBar();renderNewsReel();renderCarousel();renderProducts();renderFooter();renderLogo();renderMenuCategories();renderNoPhotoList();
 }
 
 /* =========================================================
    ADMIN
 ========================================================= */
 function openAdmin(){
+ hideCodeStep();
+ {let pi=$("#adminPinInput");if(pi)pi.classList.remove("hidden");let ea=$("#adminLoginEnter");if(ea)ea.classList.remove("hidden");}
  let l=$("#adminLogin");
  if(!l)return;
  usingFirebaseAuth=initFirebaseAuth();
@@ -4328,8 +4471,14 @@ function openAdmin(){
   if(forgot) forgot.classList.remove("hidden");
  }else{
   if(emailInput) emailInput.classList.add("hidden");
-  if(hint) hint.textContent="Introduce el PIN para continuar. (Configura Firebase Authentication para seguridad real — ver guía)";
   if(forgot) forgot.classList.add("hidden");
+  if(pinAllowed()){
+   if(hint) hint.textContent="Introduce el PIN para continuar. (Solo para pruebas locales)";
+  }else{
+   if(hint) hint.textContent="No se pudo conectar con el servicio de autenticación. Revisa tu conexión y recarga la página.";
+   if(pinInput) pinInput.classList.add("hidden");
+   let ea=$("#adminLoginEnter"); if(ea) ea.classList.add("hidden");
+  }
  }
  if(pinInput) pinInput.value="";
  l.classList.add("open");
@@ -4409,6 +4558,270 @@ async function customConfirm(message,danger){
  return r===true;
 }
 
+/* =========================================================
+   ACCESO DE ADMINISTRADOR: segundo factor (2FA), entrada oculta
+========================================================= */
+let adminLoginInProgress=false;
+let secretTaps=[];
+let twofaPending=null;
+
+function pinAllowed(){
+ return location.protocol==="file:" || location.hostname==="localhost" || location.hostname==="127.0.0.1";
+}
+
+async function twofaStateSafe(){
+ if(!mediaApiBase()) return {enabled:false,session:true,unconfigured:true};
+ try{
+  let st=await hostedCall("twofa_state",{});
+  try{ if(st.enabled) localStorage.setItem("mercado_2fa","1"); else localStorage.removeItem("mercado_2fa"); }catch(e){}
+  return st;
+ }catch(e){
+  let flagged=false;
+  try{flagged=localStorage.getItem("mercado_2fa")==="1";}catch(x){}
+  if(flagged) return {enabled:true,session:false,unreachable:true};
+  return {enabled:false,session:true,unreachable:true};
+ }
+}
+
+async function resolveAdminSession(interactive){
+ let st=await twofaStateSafe();
+ if(st.enabled && !st.session){
+  isAdminAuthed=false;
+  if(interactive) showCodeStep(st.unreachable?"No se pudo comprobar la verificación en dos pasos (sin conexión con el servidor). Inténtalo de nuevo en unos segundos.":"");
+  return;
+ }
+ isAdminAuthed=true;
+ if(interactive) completeLogin();
+}
+
+function showCodeStep(msg){
+ let l=$("#adminLogin");
+ if(!l)return;
+ l.classList.add("code-mode");
+ let a=$("#adminLoginActions"); if(a) a.classList.add("hidden");
+ let hint=$("#adminLoginHint");
+ if(hint) hint.textContent="Verificación en dos pasos: abre tu app de autenticación e introduce el código de 6 dígitos (o un código de recuperación).";
+ let step=$("#adminCodeStep"); if(step) step.classList.remove("hidden");
+ let err=$("#adminLoginError"); if(err) err.textContent=msg||"";
+ let ci=$("#adminCodeInput"); if(ci) ci.value="";
+ l.classList.add("open");
+ setTimeout(()=>{try{ci.focus();}catch(e){}},150);
+}
+
+function hideCodeStep(){
+ let l=$("#adminLogin"); if(l) l.classList.remove("code-mode");
+ let step=$("#adminCodeStep"); if(step) step.classList.add("hidden");
+ let a=$("#adminLoginActions"); if(a) a.classList.remove("hidden");
+}
+
+function completeLogin(){
+ adminLoginInProgress=false;
+ hideCodeStep();
+ closeAdminLogin();
+ openAdminPanel();
+ try{ if(localStorage.getItem("mercado_admin_device")===null) localStorage.setItem("mercado_admin_device","1"); }catch(e){}
+ updateAdminEntryVisibility();
+}
+
+async function submitAdminCode(){
+ let inp=$("#adminCodeInput"), err=$("#adminLoginError"), btn=$("#adminCodeVerify");
+ let code=((inp && inp.value)||"").trim();
+ if(!code){if(err)err.textContent="Escribe el código.";return;}
+ if(btn){btn.disabled=true;btn.textContent="Verificando…";}
+ try{
+  await hostedCall("twofa_verify",{code});
+  try{localStorage.setItem("mercado_2fa","1");}catch(e){}
+  isAdminAuthed=true;
+  completeLogin();
+ }catch(e){
+  if(err) err.textContent=(e && e.message)||"No se pudo verificar el código.";
+  if(inp){inp.value="";try{inp.focus();}catch(x){}}
+ }finally{
+  if(btn){btn.disabled=false;btn.textContent="Verificar";}
+ }
+}
+
+async function cancelAdminCode(){
+ hideCodeStep();
+ closeAdminLogin();
+ isAdminAuthed=false;
+ adminLoginInProgress=false;
+ try{ if(fbAuth) await fbAuth.signOut(); }catch(e){}
+}
+
+async function openAdminEntry(){
+ usingFirebaseAuth=initFirebaseAuth();
+ if(usingFirebaseAuth && fbAuth && fbAuth.currentUser){
+  adminLoginInProgress=true;
+  await resolveAdminSession(true);
+  return;
+ }
+ openAdmin();
+}
+
+function isTrustedDevice(){
+ try{return localStorage.getItem("mercado_admin_device")==="1";}catch(e){return false;}
+}
+function setTrustedDevice(on){
+ try{localStorage.setItem("mercado_admin_device",on?"1":"0");}catch(e){}
+ updateAdminEntryVisibility();
+}
+function updateAdminEntryVisibility(){
+ let b=$("#menuAdminBtn");
+ if(b) b.style.display=isTrustedDevice()?"":"none";
+ let cb=$("#showAdminEntry");
+ if(cb) cb.checked=isTrustedDevice();
+}
+function registerSecretTap(){
+ let now=Date.now();
+ secretTaps=secretTaps.filter(t=>now-t<6000);
+ secretTaps.push(now);
+ if(secretTaps.length>=7){secretTaps=[];openAdminEntry();}
+}
+function consumeAccessHash(){
+ if(location.hash!=="#acceso")return false;
+ try{history.replaceState(null,"",location.pathname+location.search);}catch(e){}
+ return true;
+}
+function initAdminEntry(){
+ ["#headerLogoImg","#brandWrap"].forEach(sel=>{let e=$(sel);if(e)e.addEventListener("click",registerSecretTap);});
+ updateAdminEntryVisibility();
+ if(consumeAccessHash()) setTimeout(openAdminEntry,400);
+ window.addEventListener("hashchange",()=>{if(consumeAccessHash())openAdminEntry();});
+ let ci=$("#adminCodeInput");
+ if(ci) ci.addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();submitAdminCode();}});
+ let v=$("#adminCodeVerify"); if(v) v.onclick=submitAdminCode;
+ let c=$("#adminCodeCancel"); if(c) c.onclick=cancelAdminCode;
+}
+
+/* ---------- Panel de seguridad: activar / desactivar el segundo factor ---------- */
+async function renderTwofa(){
+ let box=$("#twofaStatus");
+ if(!box)return;
+ const hide=(sel,h)=>{let e=$(sel);if(e)e.classList.toggle("hidden",h);};
+ updateAdminEntryVisibility();
+ if(!mediaApiBase()){
+  box.textContent="⚠️ Primero configura la dirección del servicio de archivos (Configuración general): la verificación en dos pasos usa tu servidor.";
+  hide("#twofaEnableBtn",true);hide("#twofaDisableBtn",true);hide("#twofaSetup",true);
+  return;
+ }
+ if(!(fbAuth && fbAuth.currentUser)){
+  box.textContent="Inicia sesión con tu correo y contraseña para gestionar la verificación en dos pasos.";
+  hide("#twofaEnableBtn",true);hide("#twofaDisableBtn",true);hide("#twofaSetup",true);
+  return;
+ }
+ box.textContent="Comprobando…";
+ try{
+  let st=await hostedCall("twofa_state",{});
+  if(st.enabled){
+   box.innerHTML="✅ <b>Activada.</b> Códigos de recuperación disponibles: "+st.recovery_left+".";
+   hide("#twofaEnableBtn",true);hide("#twofaDisableBtn",false);hide("#twofaSetup",true);
+  }else{
+   box.innerHTML="⛔ <b>Desactivada.</b> Hoy solo te protege la contraseña.";
+   hide("#twofaEnableBtn",!!twofaPending);hide("#twofaDisableBtn",true);hide("#twofaSetup",!twofaPending);
+  }
+ }catch(e){
+  box.textContent="No se pudo consultar el servidor: "+((e && e.message)||e);
+  hide("#twofaEnableBtn",true);hide("#twofaDisableBtn",true);
+ }
+}
+
+async function twofaEnable(){
+ let btn=$("#twofaEnableBtn");
+ if(btn)btn.disabled=true;
+ try{
+  let r=await hostedCall("twofa_setup_start",{});
+  twofaPending=r;
+  $("#twofaSecret").textContent=String(r.secret).replace(/(.{4})/g,"$1 ").trim();
+  $("#twofaOpenApp").setAttribute("href",r.uri);
+  $("#twofaCode").value="";
+  renderTwofa();
+ }catch(e){toast((e && e.message)||String(e),7000);}
+ finally{if(btn)btn.disabled=false;}
+}
+
+async function twofaConfirm(){
+ let code=(($("#twofaCode").value)||"").trim();
+ if(!/^[0-9]{6}$/.test(code)){toast("Escribe los 6 dígitos que muestra tu app.");return;}
+ try{
+  let r=await hostedCall("twofa_setup_confirm",{code});
+  twofaPending=null;
+  try{localStorage.setItem("mercado_2fa","1");}catch(e){}
+  $("#twofaRecovery").classList.remove("hidden");
+  $("#twofaRecoveryList").textContent=(r.recovery||[]).join("\n");
+  toast("✅ Verificación en dos pasos activada",5000);
+  renderTwofa();
+ }catch(e){toast((e && e.message)||String(e),8000);}
+}
+
+async function twofaDisable(){
+ let code=await customPrompt("Para desactivarla, escribe el código de tu app (6 dígitos) o un código de recuperación");
+ if(!code)return;
+ try{
+  await hostedCall("twofa_disable",{code:String(code).trim()});
+  try{localStorage.removeItem("mercado_2fa");}catch(e){}
+  twofaPending=null;
+  let rc=$("#twofaRecovery"); if(rc) rc.classList.add("hidden");
+  toast("Verificación en dos pasos desactivada",5000);
+  renderTwofa();
+ }catch(e){toast((e && e.message)||String(e),8000);}
+}
+
+function copyText(txt,okMsg){
+ if(navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(()=>toast(okMsg),()=>toast("No se pudo copiar; selecciónalo a mano."));
+ else toast("Tu navegador no permite copiar; selecciónalo a mano.");
+}
+
+function initTwofaUI(){
+ let b;
+ if((b=$("#twofaEnableBtn"))) b.onclick=twofaEnable;
+ if((b=$("#twofaConfirmBtn"))) b.onclick=twofaConfirm;
+ if((b=$("#twofaDisableBtn"))) b.onclick=twofaDisable;
+ if((b=$("#twofaCopySecret"))) b.onclick=()=>copyText(twofaPending?twofaPending.secret:"","Clave copiada");
+ if((b=$("#twofaCopyRecovery"))) b.onclick=()=>copyText($("#twofaRecoveryList").textContent,"Códigos copiados");
+ if((b=$("#showAdminEntry"))) b.onchange=()=>setTrustedDevice(b.checked);
+}
+
+/* ---------- Marca (logo y nombre) desde el primer segundo ---------- */
+let brandKnown=false;
+function saveBrandCache(){
+ try{localStorage.setItem("mercado_brand",JSON.stringify({name:config.name||"",logo:config.logo||""}));}catch(e){}
+}
+function applyBrandCache(){
+ try{
+  let b=JSON.parse(localStorage.getItem("mercado_brand")||"null");
+  if(b && (b.name||b.logo)){
+   if(b.name) config.name=b.name;
+   if(typeof b.logo==="string") config.logo=b.logo;
+   brandKnown=true;
+  }
+ }catch(e){}
+}
+function brandReady(){
+ let sp=$("#splash");
+ if(sp) sp.classList.remove("brand-pending");
+}
+async function fetchBrandFromCloud(){
+ try{
+  if(!(FIREBASE_CONFIG && FIREBASE_CONFIG.apiKey && FIREBASE_CONFIG.projectId)) return;
+  let r=await fetch("https://firestore.googleapis.com/v1/projects/"+FIREBASE_CONFIG.projectId+"/databases/(default)/documents/store/config?key="+encodeURIComponent(FIREBASE_CONFIG.apiKey),{cache:"no-store"});
+  if(!r.ok) return;
+  let j=await r.json();
+  let f=(j && j.fields)||{};
+  let name=f.name && f.name.stringValue, logo=f.logo && f.logo.stringValue;
+  let changed=false;
+  if(typeof name==="string" && name && name!==config.name){config.name=name;changed=true;}
+  if(typeof logo==="string" && logo!==config.logo){config.logo=logo;changed=true;}
+  if(changed || !brandKnown){
+   saveBrandCache();
+   renderHero();
+   await renderLogo();
+  }
+  brandKnown=true;
+  brandReady();
+ }catch(e){}
+}
+
 function closeAdminLogin(){
  let l=$("#adminLogin");
  if(l) l.classList.remove("open");
@@ -4434,6 +4847,7 @@ async function enterAdmin(){
    },10000);
    try{
     console.log("Intentando iniciar sesión con Firebase Auth:",email);
+    adminLoginInProgress=true;
     await fbAuth.signInWithEmailAndPassword(email,pass);
     console.log("signInWithEmailAndPassword resuelto correctamente");
     // onAuthStateChanged abre el panel automáticamente al confirmar la sesión
@@ -4467,7 +4881,7 @@ async function enterAdmin(){
 
 function openAdminPanel(){
  $("#admin").classList.add("open");
- loadAdminFields();renderAdminList();renderBannerAdmin();renderLogoAdmin();renderCategoryAdmin();renderNewsAdmin();renderDeliveryZonesAdmin();renderSocialAdmin();loadCartColorAdmin();loadFontsAdmin();renderStorageUsage();loadFooterAdmin();loadMenuAdmin();
+ loadAdminFields();renderAdminList();renderBannerAdmin();renderLogoAdmin();renderCategoryAdmin();renderNewsAdmin();renderDeliveryZonesAdmin();renderSocialAdmin();loadCartColorAdmin();loadFontsAdmin();renderStorageUsage();loadFooterAdmin();loadMenuAdmin();renderTwofa();
  maybeMigrateToCloud();
 }
 
@@ -5764,7 +6178,7 @@ function bind(){
  document.querySelectorAll(".drawer-panel button").forEach(b=>{
   b.onclick=()=>{
    let a=b.dataset.action;
-   if(a==="admin") openAdmin();
+   if(a==="admin") openAdminEntry();
    if(a==="faq") openFaq();
    if(a==="notify") enableNotifications();
    if(a==="all"){selectedCat="Todos";selectedSubcat="Todas";selectedType="Todas";renderAll();}
@@ -5779,9 +6193,12 @@ function bind(){
  initMenuEditor();
  $("#saveMenuStyle").onclick=saveMenuStyle;
  $("#testHostedBtn").onclick=testHostedServer;
+ initTwofaUI();
+ initAdminEntry();
  $("#cloudSyncBtn").onclick=runCloudSyncNow;
  $("#migrateBtn").onclick=migrateLocalMedia;
  $("#missingBtn").onclick=checkMissingMedia;
+ initNoPhotoPanel();
  $("#diagVisitorBtn").onclick=showDiagnostics;
  $("#resetMenuStyle").onclick=resetMenuStyle;
  $("#currency").onchange=()=>{renderProducts();};
@@ -5943,6 +6360,8 @@ function bind(){
   }
  };
  $("#signOutBtn").onclick=async()=>{
+  try{ if(mediaApiBase() && fbAuth && fbAuth.currentUser) await hostedCall("twofa_logout",{}); }catch(e){}
+  isAdminAuthed=false;
   try{ if(fbAuth) await fbAuth.signOut(); }catch(e){console.error(e);}
   $("#admin").classList.remove("open");
   toast("Sesión cerrada");
@@ -5994,7 +6413,9 @@ function bind(){
 ========================================================= */
 (async()=>{
  initTheme();
- load();bind();
+ load();applyBrandCache();bind();
+ fetchBrandFromCloud();
+ setTimeout(brandReady,2500);
  loadCart();renderCartBadge();
  try{renderHero();renderCategoryBar();renderNewsReel();renderProducts();renderFooter();}catch(e){console.error(e);}
  setTimeout(()=>{$("#splash").classList.add("out");},5000);
@@ -6003,6 +6424,7 @@ function bind(){
  try{
   await openDB();
   await renderLogo();
+  if(brandKnown) brandReady();
   await renderCarousel();
   await renderProducts();
   await renderBanner();
