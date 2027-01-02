@@ -20,8 +20,18 @@ function out($data, $code = 200) {
     exit;
 }
 
-function fail($code, $msg) {
-    out(array('ok' => false, 'error' => $msg), $code);
+function fail($code, $msg, $codeName = '') {
+    $d = array('ok' => false, 'error' => $msg);
+    if ($codeName !== '') {
+        $d['code'] = $codeName;
+    }
+    out($d, $code);
+}
+
+function post_only() {
+    if (!isset($_SERVER['REQUEST_METHOD']) || $_SERVER['REQUEST_METHOD'] !== 'POST') {
+        fail(405, 'Método no permitido.');
+    }
 }
 
 function load_config() {
@@ -129,7 +139,7 @@ function get_token() {
     return '';
 }
 
-function require_admin($cfg) {
+function verify_admin_token($cfg) {
     $uid = $cfg['admin_uid'];
     $pid = $cfg['firebase_project_id'];
     if ($uid === '' || strpos($uid, 'PEGA_') === 0 || $pid === '') {
@@ -180,6 +190,325 @@ function require_admin($cfg) {
     if (empty($payload['sub']) || $payload['sub'] !== $uid) {
         fail(403, 'Esta cuenta no tiene permiso para administrar archivos.');
     }
+}
+
+/* ---------- Verificación en dos pasos (TOTP, compatible con Google Authenticator, Authy, 2FAS...) ---------- */
+
+function tf_path($cfg) {
+    return dirname($cfg['_path']) . '/ofertas-2fa.json';
+}
+
+function tf_default() {
+    return array(
+        'enabled' => false,
+        'secret' => '',
+        'pending' => '',
+        'last_step' => 0,
+        'recovery' => array(),
+        'fails' => 0,
+        'locked_until' => 0,
+        'session_until' => 0
+    );
+}
+
+function tf_load($cfg) {
+    $p = tf_path($cfg);
+    if (@is_file($p)) {
+        $j = json_decode((string) @file_get_contents($p), true);
+        if (is_array($j)) {
+            return array_merge(tf_default(), $j);
+        }
+    }
+    return tf_default();
+}
+
+function tf_save($cfg, $st) {
+    $p = tf_path($cfg);
+    $ok = @file_put_contents($p, json_encode($st), LOCK_EX);
+    if ($ok === false) {
+        fail(500, 'No se pudo guardar la configuración de seguridad en el servidor (permisos de la carpeta).');
+    }
+    @chmod($p, 0600);
+}
+
+function b32_encode($bin) {
+    $alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    $bits = '';
+    $len = strlen($bin);
+    for ($i = 0; $i < $len; $i++) {
+        $bits .= str_pad(decbin(ord($bin[$i])), 8, '0', STR_PAD_LEFT);
+    }
+    $out = '';
+    foreach (str_split($bits, 5) as $chunk) {
+        if (strlen($chunk) < 5) {
+            $chunk = str_pad($chunk, 5, '0', STR_PAD_RIGHT);
+        }
+        $out .= $alphabet[bindec($chunk)];
+    }
+    return $out;
+}
+
+function b32_decode($s) {
+    $alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    $s = strtoupper(preg_replace('/[^A-Za-z2-7]/', '', $s));
+    $bits = '';
+    $len = strlen($s);
+    for ($i = 0; $i < $len; $i++) {
+        $pos = strpos($alphabet, $s[$i]);
+        if ($pos === false) {
+            return '';
+        }
+        $bits .= str_pad(decbin($pos), 5, '0', STR_PAD_LEFT);
+    }
+    $out = '';
+    foreach (str_split($bits, 8) as $byte) {
+        if (strlen($byte) === 8) {
+            $out .= chr(bindec($byte));
+        }
+    }
+    return $out;
+}
+
+function totp_at($secretBin, $step) {
+    $msg = pack('N2', 0, $step);
+    $h = hash_hmac('sha1', $msg, $secretBin, true);
+    $off = ord($h[19]) & 0x0f;
+    $bin = ((ord($h[$off]) & 0x7f) << 24)
+        | ((ord($h[$off + 1]) & 0xff) << 16)
+        | ((ord($h[$off + 2]) & 0xff) << 8)
+        | (ord($h[$off + 3]) & 0xff);
+    return str_pad((string) ($bin % 1000000), 6, '0', STR_PAD_LEFT);
+}
+
+function totp_check($secretB32, $code, &$lastStep) {
+    $key = b32_decode($secretB32);
+    if ($key === '' || !preg_match('/^[0-9]{6}$/', $code)) {
+        return false;
+    }
+    $now = (int) floor(time() / 30);
+    for ($d = -1; $d <= 1; $d++) {
+        $step = $now + $d;
+        if ($step <= $lastStep) {
+            continue;
+        }
+        if (hash_equals(totp_at($key, $step), $code)) {
+            $lastStep = $step;
+            return true;
+        }
+    }
+    return false;
+}
+
+function tf_new_recovery() {
+    $plain = array();
+    $hashes = array();
+    for ($i = 0; $i < 8; $i++) {
+        $raw = strtoupper(bin2hex(random_bytes(5)));
+        $code = substr($raw, 0, 5) . '-' . substr($raw, 5, 5);
+        $plain[] = $code;
+        $hashes[] = hash('sha256', str_replace('-', '', $code));
+    }
+    return array($plain, $hashes);
+}
+
+function tf_use_recovery(&$st, $input) {
+    $norm = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', $input));
+    if (strlen($norm) !== 10) {
+        return false;
+    }
+    $h = hash('sha256', $norm);
+    foreach ($st['recovery'] as $i => $stored) {
+        if (hash_equals($stored, $h)) {
+            array_splice($st['recovery'], $i, 1);
+            return true;
+        }
+    }
+    return false;
+}
+
+function tf_assert_not_locked($st) {
+    $now = time();
+    if ($st['locked_until'] > $now) {
+        $min = (int) ceil(($st['locked_until'] - $now) / 60);
+        fail(429, 'Demasiados intentos fallidos. Espera ' . $min . ' minuto(s) e inténtalo de nuevo.', 'twofa_locked');
+    }
+}
+
+function tf_register_fail(&$st) {
+    $st['fails'] = (int) $st['fails'] + 1;
+    if ($st['fails'] >= 5) {
+        $st['locked_until'] = time() + 900;
+        $st['fails'] = 0;
+    }
+}
+
+/* Devuelve true si el código (TOTP de 6 dígitos o código de recuperación) es válido. Quien llama debe guardar el estado. */
+function tf_check_code(&$st, $input) {
+    tf_assert_not_locked($st);
+    $input = trim((string) $input);
+    if (preg_match('/^[0-9]{6}$/', $input)) {
+        $ok = totp_check($st['secret'], $input, $st['last_step']);
+    } else {
+        $ok = tf_use_recovery($st, $input);
+    }
+    if ($ok) {
+        $st['fails'] = 0;
+        return true;
+    }
+    tf_register_fail($st);
+    return false;
+}
+
+function require_second_factor($cfg) {
+    $st = tf_load($cfg);
+    if ($st['enabled'] && $st['session_until'] <= time()) {
+        fail(403, 'Falta la verificación en dos pasos. Introduce el código de tu app de autenticación.', 'twofa_required');
+    }
+}
+
+function require_admin($cfg) {
+    verify_admin_token($cfg);
+    require_second_factor($cfg);
+}
+
+function action_twofa_state($cfg) {
+    post_only();
+    verify_admin_token($cfg);
+    $st = tf_load($cfg);
+    out(array(
+        'ok' => true,
+        'enabled' => (bool) $st['enabled'],
+        'session' => ($st['enabled'] && $st['session_until'] > time()),
+        'until' => (int) $st['session_until'],
+        'recovery_left' => count($st['recovery'])
+    ));
+}
+
+function action_twofa_verify($cfg) {
+    post_only();
+    verify_admin_token($cfg);
+    $st = tf_load($cfg);
+    if (!$st['enabled']) {
+        out(array('ok' => true, 'enabled' => false));
+    }
+    $good = tf_check_code($st, isset($_POST['code']) ? $_POST['code'] : '');
+    if ($good) {
+        $st['session_until'] = time() + 8 * 3600;
+    }
+    tf_save($cfg, $st);
+    if (!$good) {
+        fail(401, 'Código incorrecto. Revisa que la hora de tu teléfono sea automática y vuelve a intentarlo.', 'twofa_bad_code');
+    }
+    out(array('ok' => true, 'enabled' => true, 'until' => (int) $st['session_until'], 'recovery_left' => count($st['recovery'])));
+}
+
+function action_twofa_setup_start($cfg) {
+    post_only();
+    verify_admin_token($cfg);
+    $st = tf_load($cfg);
+    if ($st['enabled']) {
+        fail(409, 'La verificación en dos pasos ya está activada. Desactívala primero si quieres configurarla de nuevo.', 'twofa_already');
+    }
+    $secret = b32_encode(random_bytes(20));
+    $st['pending'] = $secret;
+    tf_save($cfg, $st);
+    $issuer = 'Ofertas del Día';
+    $account = 'Administrador';
+    $uri = 'otpauth://totp/' . rawurlencode($issuer . ':' . $account)
+        . '?secret=' . $secret
+        . '&issuer=' . rawurlencode($issuer)
+        . '&algorithm=SHA1&digits=6&period=30';
+    out(array('ok' => true, 'secret' => $secret, 'uri' => $uri));
+}
+
+function action_twofa_setup_confirm($cfg) {
+    post_only();
+    verify_admin_token($cfg);
+    $st = tf_load($cfg);
+    if ($st['enabled']) {
+        fail(409, 'La verificación en dos pasos ya está activada.', 'twofa_already');
+    }
+    if ($st['pending'] === '') {
+        fail(400, 'Primero toca «Activar» para generar la clave.', 'twofa_no_pending');
+    }
+    tf_assert_not_locked($st);
+    $code = isset($_POST['code']) ? trim((string) $_POST['code']) : '';
+    $last = 0;
+    if (!totp_check($st['pending'], $code, $last)) {
+        tf_register_fail($st);
+        tf_save($cfg, $st);
+        fail(401, 'El código no coincide. Revisa que hayas añadido la clave en tu app y que la hora del teléfono sea automática.', 'twofa_bad_code');
+    }
+    $rec = tf_new_recovery();
+    $st['enabled'] = true;
+    $st['secret'] = $st['pending'];
+    $st['pending'] = '';
+    $st['last_step'] = $last;
+    $st['recovery'] = $rec[1];
+    $st['fails'] = 0;
+    $st['session_until'] = time() + 8 * 3600;
+    tf_save($cfg, $st);
+    out(array('ok' => true, 'recovery' => $rec[0], 'until' => (int) $st['session_until']));
+}
+
+function action_twofa_disable($cfg) {
+    post_only();
+    verify_admin_token($cfg);
+    $st = tf_load($cfg);
+    if (!$st['enabled']) {
+        out(array('ok' => true, 'enabled' => false));
+    }
+    $good = tf_check_code($st, isset($_POST['code']) ? $_POST['code'] : '');
+    if (!$good) {
+        tf_save($cfg, $st);
+        fail(401, 'Código incorrecto. No se desactivó.', 'twofa_bad_code');
+    }
+    tf_save($cfg, tf_default());
+    out(array('ok' => true, 'enabled' => false));
+}
+
+function action_twofa_logout($cfg) {
+    post_only();
+    verify_admin_token($cfg);
+    $st = tf_load($cfg);
+    if ($st['enabled']) {
+        $st['session_until'] = 0;
+        tf_save($cfg, $st);
+    }
+    out(array('ok' => true));
+}
+
+/* Prueba pública y sin secretos: comprueba que el cálculo del código es correcto con los vectores oficiales (RFC 6238). */
+function action_totp_selftest() {
+    $key = '12345678901234567890';
+    $vec = array(
+        '59' => '287082',
+        '1111111109' => '081804',
+        '1111111111' => '050471',
+        '1234567890' => '005924',
+        '2000000000' => '279037',
+        '20000000000' => '353130'
+    );
+    $res = array();
+    $all = true;
+    foreach ($vec as $t => $expected) {
+        $got = totp_at($key, (int) floor(((int) $t) / 30));
+        $res[$t] = array('esperado' => $expected, 'obtenido' => $got, 'ok' => ($got === $expected));
+        if ($got !== $expected) {
+            $all = false;
+        }
+    }
+    $b32 = b32_encode($key);
+    $rt = (b32_decode($b32) === $key);
+    out(array(
+        'ok' => ($all && $rt),
+        'vectores' => $res,
+        'base32' => $b32,
+        'base32_ida_y_vuelta' => $rt,
+        'php' => PHP_VERSION,
+        'hash_hmac' => function_exists('hash_hmac'),
+        'random_bytes' => function_exists('random_bytes')
+    ));
 }
 
 /* ---------- Carpeta de archivos (fotos y videos) ---------- */
@@ -256,7 +585,9 @@ function action_ping($cfg) {
         'admin_uid_configurado' => $uidOk,
         'token_eltoque_configurado' => $tokOk,
         'proyecto_firebase' => $cfg['firebase_project_id'],
-        'url_de_archivos' => media_url($cfg)
+        'url_de_archivos' => media_url($cfg),
+        'dos_pasos_activado' => (bool) tf_load($cfg)['enabled'],
+        'carpeta_seguridad_escribible' => @is_writable(dirname($cfg['_path']))
     ));
 }
 
@@ -433,6 +764,27 @@ switch ($action) {
         break;
     case 'usage':
         action_usage($cfg);
+        break;
+    case 'twofa_state':
+        action_twofa_state($cfg);
+        break;
+    case 'twofa_verify':
+        action_twofa_verify($cfg);
+        break;
+    case 'twofa_setup_start':
+        action_twofa_setup_start($cfg);
+        break;
+    case 'twofa_setup_confirm':
+        action_twofa_setup_confirm($cfg);
+        break;
+    case 'twofa_disable':
+        action_twofa_disable($cfg);
+        break;
+    case 'twofa_logout':
+        action_twofa_logout($cfg);
+        break;
+    case 'totp_selftest':
+        action_totp_selftest();
         break;
     default:
         fail(400, 'Acción no válida.');
